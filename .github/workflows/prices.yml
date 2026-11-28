@@ -1,0 +1,69 @@
+name: 更新股價
+
+# 時間都是 UTC（台灣時間 = UTC + 8）
+on:
+  schedule:
+    - cron: "30,45 0 * * 1-5"       # 08:30、08:45 今天的除權息
+    - cron: "*/10 1-6 * * 1-5"      # 09:00–14:50 盤中每 10 分鐘；14:00 以後順便抓官方收盤資料
+    - cron: "30 7,9,12 * * 1-5"     # 15:30、17:30、20:30 再確認一次收盤資料
+    - cron: "0 3 * * 0"             # 每週日 11:00：確認排程沒有被 GitHub 停用
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "要做什麼"
+        type: choice
+        options: [auto, daily, events, intraday, backfill]
+        default: auto
+      start:
+        description: "backfill 從哪一天開始（YYYY-MM-DD）"
+        default: "2025-01-01"
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main
+
+      - name: 取出目前的股價資料（data 分支）
+        run: |
+          if git ls-remote --exit-code --heads "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data >/dev/null; then
+            git clone --depth 1 --branch data "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
+          else
+            mkdir data
+          fi
+
+      - name: 抓股價
+        run: |
+          MODE="${{ github.event.inputs.mode || 'auto' }}"
+          if [ "$MODE" = "backfill" ]; then
+            python3 main/tools/update_prices.py data --backfill "${{ github.event.inputs.start }}"
+          else
+            python3 main/tools/update_prices.py data --$MODE
+          fi
+
+      - name: 存回 data 分支（只保留最新一份，不累積歷史）
+        run: |
+          cd data
+          rm -rf .git
+          git init -q -b data
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "股價資料 $(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M') 台灣時間"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data:data
+
+      - name: 確保排程不會因為 60 天沒動靜被停用
+        if: github.event.schedule == '0 3 * * 0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/prices.yml/enable"

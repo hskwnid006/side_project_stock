@@ -1,0 +1,834 @@
+/* 我的台股損益：網頁版畫面（純前端，資料存在瀏覽器的 localStorage）。 */
+(function () {
+  "use strict";
+  const E = window.PnlEngine, D = window.PnlData;
+  const CFG = window.PNL_CONFIG || {};
+  const params = new URLSearchParams(location.search);
+  const DATA_BASE = params.get("data") || CFG.dataBase || "data/";
+  const STORE_KEY = CFG.storeKey || "side_project_stock.v1";
+  const WEEKDAYS = "一二三四五六日";
+  const C = { ink: "#1F1D1A", muted: "#6B665F", line: "#E3DFD8", up: "#e53935", down: "#1e9e4a", neutral: "#8a8886" };
+  const TRADE_COLUMNS = ["日期", "代號", "名稱", "買賣", "股數", "價格", "手續費", "交易稅", "備註"];
+  const DIV_COLUMNS = ["日期", "代號", "實收金額", "備註"];
+
+  // ------------------------------------------------------------ 小工具
+  const $ = (sel, el = document) => el.querySelector(sel);
+  const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+  const roundTo = (v, d) => { const m = 10 ** d; return Math.round(v * m) / m; };
+  const NF = {};
+  const fmt = (v, d = 0) => {
+    if (!isNum(v)) return "-";
+    if (roundTo(v, d) === 0) v = 0;
+    NF[d] = NF[d] || new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    return NF[d].format(v);
+  };
+  const signed = (v, d = 0) => (!isNum(v) ? "-" : roundTo(v, d) === 0 ? fmt(0, d) : (v > 0 ? "+" : "") + fmt(v, d));
+  const cls = (v, d = 0) => (!isNum(v) ? "zero" : roundTo(v, d) === 0 ? "zero" : v > 0 ? "up" : "down");
+  const colorOf = (v, d = 0) => ({ zero: C.neutral, up: C.up, down: C.down }[cls(v, d)]);
+  const shortNum = (v, sign) => {
+    const s = sign && v > 0 ? "+" : "";
+    return Math.abs(v) >= 1e4 ? `${s}${fmt(v / 1e4, 1)}萬` : `${s}${fmt(v, 0)}`;
+  };
+  const cell = (v, d = 0, sign = true) => `<span class="${cls(v, d)}">${sign ? signed(v, d) : fmt(v, d)}</span>`;
+
+  function taipeiNow() {
+    const parts = {};
+    for (const p of new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", weekday: "short" }).formatToParts(new Date())) parts[p.type] = p.value;
+    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    return { date, hh: +parts.hour, mm: +parts.minute, ss: +parts.second, weekday: weekdayIdx(date),
+      stamp: `${parts.year}${parts.month}${parts.day}-${parts.hour}${parts.minute}` };
+  }
+  const toUTC = (ds) => { const [y, m, d] = ds.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  const fromUTC = (t) => new Date(t).toISOString().slice(0, 10);
+  const addDays = (ds, n) => fromUTC(toUTC(ds) + n * 86400000);
+  const weekdayIdx = (ds) => (new Date(toUTC(ds)).getUTCDay() + 6) % 7; // 0 = 星期一
+  const slash = (ds) => ds.replace(/-/g, "/");
+  const dayLabel = (ds) => `${slash(ds)}（${WEEKDAYS[weekdayIdx(ds)]}）`;
+
+  const IC = {
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    filter: '<path d="M3 5h18M7 12h10M10 19h4"/>',
+    left: '<path d="m15 18-6-6 6-6"/>',
+    right: '<path d="m9 18 6-6-6-6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+    download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+    upload: '<path d="M12 21V9"/><path d="m7 14 5-5 5 5"/><path d="M5 3h14"/>',
+    save: '<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h8V3"/><path d="M8 21v-7h8v7"/>',
+  };
+  const icon = (n) => `<svg class="ic" viewBox="0 0 24 24">${IC[n]}</svg>`;
+
+  // ------------------------------------------------------------ 資料（存在這個瀏覽器）
+  function normDB(j) {
+    j = j && typeof j === "object" ? j : {};
+    const rows = (a, cols) => (Array.isArray(a) ? a : []).map((r) => Object.fromEntries(cols.map((c) => [c, r[c] === null || r[c] === undefined ? "" : String(r[c])])));
+    const settings = { ...E.DEFAULT_SETTINGS, ...(j.settings || {}) };
+    delete settings.ui_style;
+    return {
+      trades: rows(j.trades, TRADE_COLUMNS),
+      dividends: rows(j.dividends, DIV_COLUMNS),
+      settings,
+      recent: Array.isArray(j.recent) ? j.recent.filter((s) => E.isValidSymbol(s)).slice(0, 10) : [],
+      lastBackup: j.lastBackup || null,
+    };
+  }
+  function loadDB() {
+    try { return normDB(JSON.parse(localStorage.getItem(STORE_KEY) || "null")); } catch (e) { return normDB(null); }
+  }
+  function saveDB() {
+    localStorage.setItem(STORE_KEY, JSON.stringify(db));
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+  function pushRecent(code) {
+    db.recent = [code, ...db.recent.filter((s) => s !== code)].slice(0, 10);
+    saveDB();
+  }
+
+  let db = loadDB();
+  const ui = {
+    tab: "overview", range: "全部", dailyRows: 20, dailySel: null, dailyPick: "",
+    pgSize: 50, pgNo: 1, fSym: [], fName: [], openFilter: null, editing: null, lastDeleted: null,
+    qa: { date: taipeiNow().date, symbol: "", side: "買", price: "", shares: "", fee: "" },
+    qaMsg: null, qaConfirm: null, edConfirm: null, editMsg: null, editDone: null,
+    divDraft: null, divMsg: null, setDraft: null, setMsg: null, backupMsg: null, loadedBucket: "",
+  };
+
+  // ------------------------------------------------------------ 股價資料
+  let names = {};
+  const symCache = {};
+  let intraday = null;
+  let loadError = null;
+  let result = null;
+
+  function bucket() { const t = taipeiNow(); return `${t.date}-${t.hh}-${Math.floor(t.mm / 10)}`; }
+  async function fetchJSON(path) {
+    const r = await fetch(`${DATA_BASE}${path}?t=${bucket()}`, { cache: "no-cache" });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+  async function loadNames() {
+    try {
+      const j = await fetchJSON("names.json");
+      names = {};
+      for (const [k, v] of Object.entries(j || {})) names[k] = Array.isArray(v) ? v[0] : v;
+    } catch (e) { /* 名稱抓不到不影響計算 */ }
+  }
+  async function loadPrices(symbols, force) {
+    loadError = null;
+    const need = symbols.filter((s) => force || !(s in symCache));
+    await Promise.all(need.map(async (s) => {
+      try { symCache[s] = await fetchJSON(`prices/${s}.json`); } catch (e) { loadError = e; }
+    }));
+    try { intraday = await fetchJSON("intraday.json"); } catch (e) { /* 沒有盤中價就用收盤價 */ }
+    ui.loadedBucket = bucket();
+  }
+
+  function knownNames() {
+    const out = {};
+    for (const r of db.trades) if (!E.isBlank(r["代號"]) && !E.isBlank(r["名稱"])) out[String(r["代號"]).trim().toUpperCase()] = String(r["名稱"]);
+    return out;
+  }
+  function lookupName(code) {
+    code = String(code || "").trim().toUpperCase();
+    return names[code] || knownNames()[code] || "";
+  }
+
+  async function recompute(forcePrices = false) {
+    const s = db.settings;
+    const norm = E.normalizeTrades(db.trades, s);
+    const syms = [...new Set(norm.trades.map((t) => t.symbol))].sort();
+    if (syms.length) await loadPrices(syms, forcePrices);
+    const market = {};
+    for (const sym of syms) { const rec = symCache[sym]; if (rec && Array.isArray(rec.d)) market[sym] = D.toEngineMarket(rec, sym, intraday); }
+    const r = E.compute(norm.trades, db.dividends, market, s, names, taipeiNow().date);
+    // 比照元大 app：總損益、未實現（報酬）扣掉「當天收盤全部賣出」的預估手續費＋交易稅（當日損益不受影響）
+    for (const d of r.daily) { d["未實現損益"] -= d["預估賣出成本"]; d["總損益"] -= d["預估賣出成本"]; }
+    const detailByDate = new Map();
+    for (const x of r.detail) { if (!detailByDate.has(x.date)) detailByDate.set(x.date, []); detailByDate.get(x.date).push(x); }
+    const recs = {};
+    for (const sym of syms) if (symCache[sym]) recs[sym] = symCache[sym];
+    result = { ...r, trades: norm.trades, problems: norm.problems, market, detailByDate,
+      priceInfo: D.lastPriceInfo(recs, intraday) };
+    render();
+  }
+
+  // ------------------------------------------------------------ 畫面骨架
+  const TABS = [["overview", "總覽"], ["hold", "持股明細"], ["daily", "每日損益"], ["trades", "交易紀錄"], ["divs", "股利"], ["settings", "設定"]];
+
+  function render() {
+    const top = $("#topbar");
+    top.innerHTML = backupBar() + `<nav class="tabs">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${t}</button>`).join("")}</nav>`;
+    $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => { ui.tab = b.dataset.tab; ui.openFilter = null; render(); }));
+    const bb = $("#bb-download", top);
+    if (bb) bb.addEventListener("click", downloadBackup);
+    const view = $("#view");
+    view.innerHTML = "";
+    if (!result) { view.innerHTML = '<p class="caption">載入中…</p>'; return; }
+    ({ overview: renderOverview, hold: renderHold, daily: renderDaily, trades: renderTrades, divs: renderDivs, settings: renderSettings })[ui.tab](view);
+  }
+
+  function backupBar() {
+    if (!db.trades.length) return "";
+    const days = db.lastBackup ? Math.floor((Date.now() - new Date(db.lastBackup).getTime()) / 86400000) : null;
+    if (days !== null && days < 7) return "";
+    const txt = days === null ? "還沒有下載過備份。" : `已經 ${days} 天沒有下載備份了。`;
+    return `<div class="msg warn"><div class="row"><span>${txt}你的資料只存在這個瀏覽器裡，建議定期下載備份。</span>
+      <button class="btn" id="bb-download">${icon("download")}下載備份</button></div></div>`;
+  }
+
+  const msgBox = (m) => (m ? `<div class="msg ${m[0]}">${esc(m[1])}</div>` : "");
+
+  // ------------------------------------------------------------ 總覽
+  function priceStatus() {
+    const p = result.priceInfo;
+    if (!p || !p.date) return "股價：還沒有資料";
+    if (p.intraday) {
+      const t = intraday.time || "";
+      const kind = t >= "13:30:00" ? "收盤價確認中（官方收盤資料約 14:30 後更新）" : "盤中價（約每 10 分鐘更新）";
+      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}　・　網頁開著時每 10 分鐘自動更新`;
+    }
+    return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
+  }
+
+  function allWarnings() {
+    const w = [...result.problems, ...result.warnings];
+    if (loadError) w.unshift(`股價資料讀取失敗（${loadError.message}），請檢查網路後按「重新抓取股價」。`);
+    return w;
+  }
+
+  function peakLabels(dates, vals, sign) {
+    const n = vals.length, gap = 10;
+    if (!n) return null;
+    const local = [];
+    for (let i = 0; i < n; i++) {
+      let mx = -Infinity;
+      for (let k = Math.max(0, i - gap); k <= Math.min(n - 1, i + gap); k++) mx = Math.max(mx, vals[k]);
+      if (vals[i] === mx) local.push(i);
+    }
+    const byMonth = new Map();
+    for (const i of local) { const m = dates[i].slice(0, 7); if (!byMonth.has(m) || vals[i] > vals[byMonth.get(m)]) byMonth.set(m, i); }
+    const cands = [...byMonth.values()];
+    let top = 0;
+    for (let i = 1; i < n; i++) if (vals[i] > vals[top]) top = i;
+    if (!cands.includes(top)) cands.push(top);
+    const order = cands.map((i, k) => [i, k]).sort((a, b) => vals[b[0]] - vals[a[0]] || a[1] - b[1]).map((x) => x[0]);
+    const kept = [];
+    for (const i of order) if (kept.every((k) => Math.abs(i - k) >= gap)) kept.push(i);
+    kept.sort((a, b) => a - b);
+    return { x: kept.map((i) => dates[i]), y: kept.map((i) => vals[i]),
+      text: kept.map((i) => (i === top ? `<b>最高 ${shortNum(vals[i], sign)}</b>` : shortNum(vals[i], sign))) };
+  }
+  function peakTrace(dates, vals, color, sign, extra = {}) {
+    const p = peakLabels(dates, vals, sign);
+    if (!p) return [];
+    return [{ type: "scatter", x: p.x, y: p.y, mode: "markers+text", text: p.text, textposition: "top center",
+      textfont: { size: 11, color }, marker: { size: 6, color }, showlegend: false, hoverinfo: "skip", cliponaxis: false, ...extra }];
+  }
+  const baseLayout = (h) => ({
+    height: h, hovermode: "x unified", margin: { t: 20, b: 20, l: 60, r: 20 },
+    paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+    font: { family: '"Noto Sans TC", sans-serif', color: C.ink, size: 12 },
+    legend: { orientation: "h", y: 1.08 },
+  });
+  const axis = (extra = {}) => ({ gridcolor: C.line, linecolor: C.line, zerolinecolor: C.line, ...extra });
+  const xAxis = (extra = {}) => axis({ type: "date", rangebreaks: [{ bounds: ["sat", "mon"] }], dtick: "M1", tickformat: "%Y/%m", ...extra });
+  const PLOT_CFG = { displayModeBar: false, responsive: true };
+
+  function renderOverview(el) {
+    const daily = result.daily;
+    if (!daily.length) {
+      el.innerHTML = '<div class="msg info">還沒有交易紀錄。請到「交易紀錄」分頁新增你的買賣紀錄，或到「設定」分頁匯入備份。</div>';
+      return;
+    }
+    const last = daily[daily.length - 1];
+    const prevMv = daily.length > 1 ? daily[daily.length - 2]["市值"] : 0;
+    const dayPnl = last["當日損益"];
+    const dayPct = prevMv > 0 ? dayPnl / prevMv * 100 : null;
+    const ranges = { "1個月": 30, "3個月": 91, "6個月": 182, "今年": null, "1年": 365, "全部": 0 };
+    const end = last.date;
+    const start = ui.range === "今年" ? `${end.slice(0, 4)}-01-01` : ranges[ui.range] === 0 ? daily[0].date : addDays(end, -ranges[ui.range]);
+    const view = daily.filter((d) => d.date >= start);
+    const before = daily.filter((d) => d.date < start);
+    const base = before.length ? before[before.length - 1]["總損益"] : 0;
+    const periodPnl = view[view.length - 1]["總損益"] - base;
+    const mvStart = before.length ? before[before.length - 1]["市值"] : view[0]["市值"];
+    const mvNow = view[view.length - 1]["市值"];
+
+    el.innerHTML = `
+      <div class="price-bar"><span>${priceStatus()}</span><button class="btn" id="refresh">${icon("refresh")}重新抓取股價</button></div>
+      ${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
+      <div class="hero"><div class="k">當日損益　${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</div>
+        <div class="v num" style="color:${colorOf(dayPnl)}">${signed(dayPnl)}</div>
+        ${dayPct === null ? "" : `<div class="s" style="color:${colorOf(dayPct, 2)}">${signed(dayPct, 2)}%</div>`}</div>
+      <div class="stats">
+        <div><div class="k">總損益</div><div class="v" style="color:${colorOf(last["總損益"])}">${signed(last["總損益"])}</div></div>
+        <div><div class="k">報酬（扣賣出成本）</div><div class="v" style="color:${colorOf(last["未實現損益"])}">${signed(last["未實現損益"])}</div></div>
+        <div><div class="k">已實現損益（含股利）</div><div class="v" style="color:${colorOf(last["已實現損益"])}">${signed(last["已實現損益"])}</div></div>
+        <div><div class="k">目前市值</div><div class="v">${fmt(last["市值"])}</div></div>
+      </div>
+      <p class="caption">總損益、報酬已扣除預估賣出成本 ${fmt(last["預估賣出成本"])} 元（手續費 0.1425% ＋ 交易稅），算法同元大 app 庫存頁的「不含息報酬」。</p>
+      <div class="chart-head"><h3>損益走勢</h3>
+        <div class="ranges">${Object.keys(ranges).map((k) => `<button data-range="${k}" class="${ui.range === k ? "on" : ""}">${k}</button>`).join("")}</div></div>
+      <p class="line-strong">目前市值：${fmt(mvNow)} 元　<span style="color:${colorOf(mvNow - mvStart)};font-weight:400">（區間 ${signed(mvNow - mvStart)}）</span></p>
+      <div id="chart-mv" class="chart"></div>
+      <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p>
+      <p class="line-strong">區間損益：<span style="color:${colorOf(periodPnl)}">${signed(periodPnl)} 元</span></p>
+      <div id="chart-pnl" class="chart"></div>
+      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：證交所、櫃買中心官方資料</p>`;
+    $("#refresh", el).addEventListener("click", async (e) => { e.currentTarget.disabled = true; await loadNames(); await recompute(true); });
+    $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
+
+    const xs = view.map((d) => d.date);
+    const mv = view.map((d) => d["市值"]);
+    Plotly.newPlot($("#chart-mv", el), [
+      { type: "scatter", x: xs, y: mv, name: "市值", line: { color: C.ink, width: 2 }, fill: "tozeroy", fillcolor: "rgba(31,29,26,.06)",
+        hovertemplate: "%{x|%Y-%m-%d}<br>市值 %{y:,.0f}<extra></extra>" },
+      { type: "scatter", x: xs, y: view.map((d) => d["持股成本"]), name: "持股成本", line: { color: C.muted, width: 1, dash: "dot" },
+        hovertemplate: "持股成本 %{y:,.0f}<extra></extra>" },
+      ...peakTrace(xs, mv, C.ink, false),
+    ], { ...baseLayout(380), xaxis: xAxis(), yaxis: axis({ tickformat: ",.0f", range: [0, Math.max(...mv) * 1.12] }) }, PLOT_CFG);
+
+    const tot = view.map((d) => d["總損益"]), unr = view.map((d) => d["未實現損益"]), dp = view.map((d) => d["當日損益"]);
+    const all = [...tot, ...unr];
+    const lo = Math.min(Math.min(...all), 0), hi = Math.max(Math.max(...all), 0);
+    const y1 = axis({ domain: [0.34, 1], tickformat: ",.0f", range: [lo - (hi - lo) * 0.05, hi + (hi - lo) * 0.12] });
+    let step = Number(db.settings.chart_y_step) || 0;
+    if (step > 0) {
+      const span = hi - lo, baseStep = step;
+      let k = 0;
+      while (span / step > 10) { k += 1; step = baseStep * 10 ** Math.floor(k / 3) * [1, 2, 5][k % 3]; }
+      y1.dtick = step;
+    }
+    Plotly.newPlot($("#chart-pnl", el), [
+      { type: "scatter", x: xs, y: tot, name: "總損益", line: { color: C.ink, width: 2 }, xaxis: "x", yaxis: "y",
+        hovertemplate: "%{x|%Y-%m-%d}<br>總損益 %{y:,.0f}<extra></extra>" },
+      { type: "scatter", x: xs, y: unr, name: "報酬（扣賣出成本）", line: { color: C.muted, width: 1, dash: "dot" }, xaxis: "x", yaxis: "y",
+        hovertemplate: "報酬 %{y:,.0f}<extra></extra>" },
+      ...peakTrace(xs, tot, C.ink, true, { xaxis: "x", yaxis: "y" }),
+      { type: "bar", x: xs, y: dp, name: "當日損益", marker: { color: dp.map((v) => colorOf(v)) }, xaxis: "x", yaxis: "y2",
+        hovertemplate: "%{x|%Y-%m-%d}<br>當日 %{y:+,.0f}<extra></extra>" },
+    ], { ...baseLayout(560), legend: { orientation: "h", y: 1.05 }, xaxis: xAxis({ anchor: "y2" }), yaxis: y1,
+      yaxis2: axis({ domain: [0, 0.28], tickformat: ",.0f" }),
+      shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 0, y1: 0, line: { color: C.muted, width: 1 } }] }, PLOT_CFG);
+  }
+
+  // ------------------------------------------------------------ 持股明細
+  function renderHold(el) {
+    if (!result.holdings.length) { el.innerHTML = '<div class="msg info">尚無資料。</div>'; return; }
+    const s = db.settings;
+    const rows = result.holdings.map((h) => ({ ...h, 名稱: h["名稱"] || names[h["代號"]] || "" }));
+    const cur = rows.filter((h) => h["持股"] > 0).map((h) => {
+      const sell = E.estimatedSellCost(h["代號"], h["市值"], s);
+      const basis = h["市值"] - h["未實現損益"];
+      const pnl = h["未實現損益"] - sell;
+      return { ...h, sell, pnl, pct: basis > 0 ? pnl / basis * 100 : null };
+    });
+    const closed = rows.filter((h) => h["持股"] === 0);
+    const n = (v, d) => (isNum(v) ? fmt(v, d) : "-");
+    el.innerHTML = `<h3>目前持股</h3><div class="tscroll"><table class="grid num"><thead><tr>
+      <th class="l">代號</th><th class="l">名稱</th><th>持股</th><th>平均成本</th><th>收盤價</th><th>今日漲跌</th><th>今日損益</th>
+      <th>市值</th><th>預估賣出成本</th><th>損益（扣賣出成本）</th><th>報酬率%</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
+      ${cur.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${fmt(h["持股"])}</td>
+        <td>${n(h["平均成本"], 2)}</td><td>${n(h["收盤價"], 2)}</td><td>${isNum(h["今日漲跌"]) ? cell(h["今日漲跌"], 2) : "-"}</td>
+        <td>${cell(h["今日損益"])}</td><td>${fmt(h["市值"])}</td><td>${fmt(h.sell)}</td><td>${cell(h.pnl)}</td>
+        <td>${isNum(h.pct) ? cell(h.pct, 2) : "-"}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
+      </tbody></table></div>
+      <p class="caption">「損益（扣賣出成本）」「報酬率%」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>
+      ${closed.length ? `<h3>已出清</h3><div class="tscroll"><table class="grid num" style="width:auto;min-width:50%"><thead><tr>
+        <th class="l">代號</th><th class="l">名稱</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
+        ${closed.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
+        </tbody></table></div>` : ""}`;
+  }
+
+  // ------------------------------------------------------------ 每日損益
+  function renderDaily(el) {
+    const daily = result.daily;
+    if (!daily.length) { el.innerHTML = '<div class="msg info">尚無資料。</div>'; return; }
+    const dd = daily.map((d, i) => {
+      const prev = i > 0 ? daily[i - 1]["市值"] : null;
+      return { date: d.date, pnl: i > 0 ? d["當日損益"] : null, pct: prev > 0 ? d["當日損益"] / prev * 100 : null };
+    }).reverse();
+    const first = daily[0].date, today = taipeiNow().date;
+    let shown, note = "", foot = "";
+    if (ui.dailyPick) {
+      const ts = ui.dailyPick;
+      const hit = dd.filter((r) => r.date === ts);
+      if (hit.length) shown = hit;
+      else {
+        const before = dd.filter((r) => r.date < ts).slice(0, 1);
+        const after = dd.filter((r) => r.date > ts).slice(-1);
+        if (!after.length) note = `${dayLabel(ts)} 還沒有資料（可能還沒開盤，或收盤價還沒更新），以下是前一個交易日：`;
+        else note = `${dayLabel(ts)} 沒有開盤（${weekdayIdx(ts) >= 5 ? "週末" : "國定假日或休市"}），以下是前後最接近的交易日：`;
+        shown = [...after, ...before];
+      }
+    } else {
+      const k = Math.min(ui.dailyRows, dd.length);
+      shown = dd.slice(0, k);
+      foot = `<p class="caption">最近 ${k} 個交易日（共 ${dd.length} 個）。點任一列，右邊顯示當天各股損益。當日漲跌% = 當日損益 ÷ 前一個交易日的市值。</p>
+        ${k < dd.length ? '<button class="btn" id="more">再顯示 20 天</button>' : ""}`;
+    }
+    let sel = ui.dailySel;
+    if (!shown.some((r) => r.date === sel)) sel = shown.length ? shown[0].date : null;
+
+    el.innerHTML = `<h3>每日損益</h3><div class="daily-layout"><div>
+      <div class="daily-search"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick)}"></label>
+        <button class="btn" id="dclear" ${ui.dailyPick ? "" : "disabled"}>清除日期</button></div>
+      ${note ? `<div class="msg warn">${esc(note)}</div>` : ""}
+      <table class="grid days num"><thead><tr><th>日期</th><th>當日損益</th><th>當日漲跌%</th></tr></thead><tbody>
+      ${shown.map((r) => `<tr class="pick ${r.date === sel ? "on" : ""}" data-day="${r.date}"><td>${dayLabel(r.date)}</td>
+        <td>${r.pnl === null ? '<span class="zero">-</span>' : cell(r.pnl)}</td>
+        <td>${r.pct === null ? '<span class="zero">-</span>' : `<span class="${cls(r.pct, 2)}">${signed(r.pct, 2)}%</span>`}</td></tr>`).join("")}
+      </tbody></table>${foot}</div><div id="ddetail"></div></div>`;
+    $("#dpick", el).addEventListener("change", (e) => { ui.dailyPick = e.target.value; ui.dailySel = null; render(); });
+    $("#dclear", el).addEventListener("click", () => { ui.dailyPick = ""; render(); });
+    const more = $("#more", el);
+    if (more) more.addEventListener("click", () => { ui.dailyRows += 20; render(); });
+    $$("tr[data-day]", el).forEach((tr) => tr.addEventListener("click", () => { ui.dailySel = tr.dataset.day; render(); }));
+    if (sel) renderDayDetail($("#ddetail", el), sel);
+  }
+
+  function renderDayDetail(el, day) {
+    let h = `<h4>${dayLabel(day)} 各股損益</h4>`;
+    if (day === result.daily[0].date) { el.innerHTML = h + '<p class="caption">這天是期初持股的起點，沒有前一天可以比較，所以沒有當日損益。</p>'; return; }
+    const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
+      .sort((a, b) => b.day_pnl - a.day_pnl);
+    if (!det.length) { el.innerHTML = h + '<p class="caption">沒有明細資料。</p>'; return; }
+    const kn = knownNames();
+    const total = det.reduce((a, x) => a + x.day_pnl, 0);
+    el.innerHTML = h + `<table class="grid num"><thead><tr><th class="l">名稱</th><th>收盤價</th><th>漲跌</th><th>當日損益</th><th class="l">備註</th></tr></thead><tbody>
+      ${det.map((x) => `<tr><td class="l">${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</td><td>${isNum(x.close) ? fmt(x.close, 2) : "-"}</td>
+        <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td><td class="l">${x.sold ? "賣出" : ""}</td></tr>`).join("")}
+      <tr class="total"><td class="l">合計</td><td></td><td></td><td>${cell(total)}</td><td></td></tr></tbody></table>
+      <p class="caption">各股加總 = 當日損益；當天賣出的股票，賣出的賺賠也算在當天。</p>`;
+  }
+
+  // ------------------------------------------------------------ 交易紀錄
+  function sharesHeld(symbol, day, excludeRow) {
+    return E.sharesHeldOn(result.trades, result.market, symbol, day, excludeRow);
+  }
+
+  function addTrade() {
+    const q = ui.qa, s = db.settings;
+    const symbol = (q.symbol || "").trim().toUpperCase();
+    if (!symbol || !q.shares || !q.price) { ui.qaMsg = ["error", "請填代號、股數和成交價。"]; return render(); }
+    if (!E.isValidSymbol(symbol)) { ui.qaMsg = ["error", `代號「${symbol}」格式不正確（應為 4～6 位數字，ETF 可帶一個英文字母，例如 2330、00631L）。`]; return render(); }
+    let feeVal;
+    try { feeVal = E.parseAmount(q.fee); } catch (e) {
+      ui.qaMsg = ["error", `手續費「${q.fee}」不正確：請填 0 以上的數字（例如 20），或留空讓系統自動計算。`]; return render();
+    }
+    const day = E.normDate(q.date), qty = Math.trunc(Number(q.shares)), price = Number(q.price);
+    if (!day || !(qty > 0) || !(price > 0)) { ui.qaMsg = ["error", "日期、股數或成交價不正確。"]; return render(); }
+    const sig = JSON.stringify([day, symbol, q.side, qty, price, feeVal]);
+    if (ui.qaConfirm !== sig) {
+      const issues = [];
+      if (q.side === "賣") {
+        const held = sharesHeld(symbol, day);
+        if (qty > held + 1e-6) issues.push(`${slash(day)} 當天你只持有 ${fmt(held)} 股 ${symbol}，卻要賣出 ${fmt(qty)} 股。`);
+      }
+      const sideEn = q.side === "賣" ? "sell" : "buy";
+      if (result.trades.some((t) => t.date === day && t.symbol === symbol && t.side === sideEn && t.shares === qty && Math.abs(t.price - price) < 1e-9))
+        issues.push("已經有一筆一模一樣的交易（同日期、代號、買賣、股數、價格）。");
+      if (issues.length) {
+        ui.qaConfirm = sig;
+        ui.qaMsg = ["warn", issues.join(" ") + " 如果確定沒錯，請再按一次「新增這筆交易」。"];
+        return render();
+      }
+    }
+    ui.qaConfirm = null;
+    const name = lookupName(symbol);
+    db.trades.push({ 日期: day, 代號: symbol, 名稱: name, 買賣: q.side, 股數: String(qty), 價格: String(price),
+      手續費: feeVal === null ? "" : String(feeVal), 交易稅: "", 備註: "" });
+    pushRecent(symbol);
+    saveDB();
+    ui.qaMsg = ["ok", `已新增：${q.side} ${symbol} ${name} ${qty} 股 @ ${q.price}`];
+    Object.assign(ui.qa, { symbol: "", price: "", shares: "", fee: "" });
+    recompute();
+  }
+
+  function rowValues(r) {
+    const s = db.settings;
+    const symbol = String(r["代號"]).trim().toUpperCase();
+    const shares = Math.trunc(E.toNumber(r["股數"])), price = E.toNumber(r["價格"]);
+    if (!Number.isFinite(shares) || !Number.isFinite(price)) return { symbol, shares: 0, price: 0, amount: 0, fee: 0, tax: 0, isSell: false };
+    const amount = Math.floor(shares * price + 1e-9);
+    const isSell = ["賣", "賣出"].includes(String(r["買賣"]).trim());
+    const fee = E.isBlank(r["手續費"]) ? E.calcFee(amount, shares, s) : E.toNumber(r["手續費"]);
+    const tax = !isSell ? 0 : E.isBlank(r["交易稅"]) ? E.calcTax(amount, symbol, s) : E.toNumber(r["交易稅"]);
+    return { symbol, shares, price, amount, fee, tax, isSell };
+  }
+
+  function renderTrades(el) {
+    const q = ui.qa;
+    const recentOpts = db.recent.map((c) => `<option value="${esc(c)}">${esc(c)}  ${esc(lookupName(c))}</option>`).join("");
+    const code = (q.symbol || "").trim().toUpperCase();
+    const nameDisplay = code ? lookupName(code) || "查無此代號" : "";
+    el.innerHTML = `<h3>新增交易</h3><div class="quickadd">
+      <div class="form-grid qa1">
+        <label class="f">日期<input type="date" id="qa-date" value="${esc(q.date)}"></label>
+        <label class="f">代號<input id="qa-symbol" list="recent-list" autocomplete="off" placeholder="輸入代號，或點選最近搜尋" value="${esc(q.symbol)}">
+          <datalist id="recent-list">${recentOpts}</datalist></label>
+        <label class="f">名稱<input id="qa-name" readonly tabindex="-1" value="${esc(nameDisplay)}"></label>
+        <div class="f"><span style="font-size:.88rem">買賣</span><div class="radio">
+          <label><input type="radio" name="qa-side" value="買" ${q.side === "買" ? "checked" : ""}>買</label>
+          <label><input type="radio" name="qa-side" value="賣" ${q.side === "賣" ? "checked" : ""}>賣</label></div></div>
+      </div>
+      <div class="form-grid qa2">
+        <label class="f">成交價<input type="number" id="qa-price" min="0" step="0.01" placeholder="例如 1450.00" value="${esc(q.price)}"></label>
+        <label class="f">股數（1 張 = 1000 股）<input type="number" id="qa-shares" min="1" step="1" placeholder="例如 1000" value="${esc(q.shares)}"></label>
+        <label class="f">手續費（留空自動計算）<input id="qa-fee" value="${esc(q.fee)}"></label>
+      </div>
+      <div style="margin-top:1rem"><button class="btn primary" id="qa-add">${icon("plus")}新增這筆交易</button></div>
+      ${msgBox(ui.qaMsg)}</div>
+      <div id="all-trades"></div>`;
+    ui.qaMsg = null;
+    const bind = (id, key) => $(id, el).addEventListener("input", (e) => { q[key] = e.target.value; });
+    bind("#qa-date", "date"); bind("#qa-price", "price"); bind("#qa-shares", "shares"); bind("#qa-fee", "fee");
+    $$('input[name="qa-side"]', el).forEach((r) => r.addEventListener("change", (e) => { q.side = e.target.value; }));
+    const symEl = $("#qa-symbol", el);
+    const onSym = () => {
+      const raw = symEl.value.trim();
+      const c = raw ? raw.split(/\s+/)[0].toUpperCase() : "";
+      q.symbol = c;
+      symEl.value = c;
+      $("#qa-name", el).value = c ? lookupName(c) || "查無此代號" : "";
+      if (c && lookupName(c)) pushRecent(c);
+    };
+    symEl.addEventListener("change", onSym);
+    symEl.addEventListener("input", () => { q.symbol = symEl.value; });
+    $("#qa-add", el).addEventListener("click", () => { if (document.activeElement === symEl) onSym(); addTrade(); });
+    renderAllTrades($("#all-trades", el));
+  }
+
+  function renderAllTrades(el) {
+    const kn = knownNames();
+    const valid = db.trades.map((r, i) => ({ r, i })).filter(({ r }) => !TRADE_COLUMNS.every((k) => E.isBlank(r[k])));
+    let h = "<h3>全部交易</h3>";
+    if (ui.lastDeleted) {
+      const d = ui.lastDeleted;
+      h += `<div class="msg info"><div class="row"><span>已刪除：${esc(d["日期"])} ${esc(d["買賣"])} ${esc(d["代號"])} ${fmt(E.toNumber(d["股數"]))} 股 @ ${esc(d["價格"])}</span>
+        <button class="btn" id="undo">${icon("undo")}復原這筆</button></div></div>`;
+    }
+    if (!valid.length) { el.innerHTML = h + '<p class="caption">尚無交易。</p>'; bindUndo(el); return; }
+    if (ui.editMsg) h += msgBox(ui.editMsg);
+    if (ui.editDone) h += msgBox(["ok", ui.editDone]);
+    ui.editMsg = null; ui.editDone = null;
+    h += '<p class="caption">按鉛筆修改該列，改完按勾勾儲存、叉叉取消。手續費、交易稅留空會自動計算。</p>';
+
+    const symOf = (r) => String(r["代號"]).trim().toUpperCase();
+    const nameOf = (r) => (E.isBlank(r["名稱"]) ? names[symOf(r)] || "" : String(r["名稱"]));
+    let shown = valid.filter(({ r }) => (!ui.fSym.length || ui.fSym.includes(symOf(r))) && (!ui.fName.length || ui.fName.includes(nameOf(r))));
+    if (ui.fSym.length || ui.fName.length) h += `<p class="caption">篩選中：顯示 ${shown.length} / ${valid.length} 筆</p>`;
+    // 日期由新到舊；同一天內，後輸入的排上面
+    shown = shown.slice().reverse();
+    shown = shown.map((x, k) => ({ ...x, k, d: E.normDate(x.r["日期"]) }))
+      .sort((a, b) => (a.d === b.d ? a.k - b.k : a.d === null ? 1 : b.d === null ? -1 : a.d < b.d ? 1 : -1));
+
+    const pageSize = ui.pgSize === "全部" ? Math.max(shown.length, 1) : ui.pgSize;
+    const nPages = Math.max(Math.ceil(shown.length / pageSize), 1);
+    ui.pgNo = Math.min(Math.max(ui.pgNo, 1), nPages);
+    const firstI = shown.length ? (ui.pgNo - 1) * pageSize + 1 : 0;
+    const lastI = Math.min(ui.pgNo * pageSize, shown.length);
+    const totalTxt = shown.length === valid.length ? `共 <b>${valid.length}</b> 筆交易` : `篩選後 <b>${shown.length}</b> 筆 / 共 ${valid.length} 筆交易`;
+    const pager = (where) => `<div class="pager">
+      <label class="f">每頁筆數<select data-pgsize="${where}">${[30, 50, 100, "全部"].map((v) => `<option ${String(v) === String(ui.pgSize) ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <button class="btn" data-step="-1" ${ui.pgNo <= 1 ? "disabled" : ""}>${icon("left")}上一頁</button>
+      <label class="f">頁數（共 ${nPages} 頁）<select data-pgno="${where}">${Array.from({ length: nPages }, (_, k) => `<option value="${k + 1}" ${k + 1 === ui.pgNo ? "selected" : ""}>第 ${k + 1} 頁</option>`).join("")}</select></label>
+      <button class="btn" data-step="1" ${ui.pgNo >= nPages ? "disabled" : ""}>下一頁${icon("right")}</button>
+      <span class="count">${totalTxt}　・　目前顯示第 ${firstI}–${lastI} 筆</span></div>`;
+
+    const filterHead = (key, label, options, chosen) => `<span class="th-filter"><button data-filter="${key}">${icon("filter")}${label}${chosen.length ? ` (${chosen.length})` : ""}</button>
+      ${ui.openFilter === key ? `<div class="popover"><div class="pop-actions"><button data-fclear="${key}">全部顯示</button><button data-fclose>關閉</button></div>
+        ${options.map((o) => `<label><input type="checkbox" data-fopt="${key}" value="${esc(o)}" ${chosen.includes(o) ? "checked" : ""}>${esc(o)}</label>`).join("")}</div>` : ""}</span>`;
+    const symOpts = [...new Set(valid.map(({ r }) => symOf(r)))].sort();
+    const nameOpts = [...new Set(valid.map(({ r }) => nameOf(r)).filter((n) => n))].sort();
+    const editing = ui.editing;
+    const page = shown.slice((ui.pgNo - 1) * pageSize, ui.pgNo * pageSize);
+    h += pager("top") + `<div class="tscroll"><table class="grid trades num"><thead><tr><th>日期</th>
+      <th>${filterHead("sym", "代號", symOpts, ui.fSym)}</th><th>${filterHead("name", "名稱", nameOpts, ui.fName)}</th>
+      <th>買賣</th><th>價格</th><th>股數</th><th>成交金額</th><th>手續費</th><th>交易稅</th><th>刪除</th><th>編輯</th></tr></thead><tbody>`;
+    for (const { r, i } of page) {
+      const v = rowValues(r);
+      if (i === editing) {
+        const nm = lookupName(v.symbol);
+        h += `<tr class="edit" data-row="${i}"><td><input type="date" id="ed-date" value="${esc(E.normDate(r["日期"]) || "")}"></td>
+          <td><input id="ed-symbol" value="${esc(v.symbol)}" style="min-width:5.5rem"></td><td class="l" id="ed-name">${esc(nm || (v.symbol ? "查無此代號" : ""))}</td>
+          <td><select id="ed-side" style="min-width:3.6rem"><option ${v.isSell ? "" : "selected"}>買</option><option ${v.isSell ? "selected" : ""}>賣</option></select></td>
+          <td><input type="number" id="ed-price" min="0" step="0.01" value="${v.price}" style="min-width:6rem"></td>
+          <td><input type="number" id="ed-shares" min="1" step="1" value="${Math.max(v.shares, 1)}" style="min-width:5rem"></td>
+          <td id="ed-amount">${fmt(v.price * Math.max(v.shares, 1))}</td>
+          <td><input type="number" id="ed-fee" min="0" step="1" placeholder="自動" value="${E.isBlank(r["手續費"]) ? "" : Math.trunc(E.toNumber(r["手續費"]))}" style="min-width:4.5rem"></td>
+          <td><input type="number" id="ed-tax" min="0" step="1" placeholder="自動" value="${E.isBlank(r["交易稅"]) ? "" : Math.trunc(E.toNumber(r["交易稅"]))}" style="min-width:4.5rem"></td>
+          <td class="c"><button class="icon-btn" id="ed-save" title="儲存這筆修改">${icon("check")}</button></td>
+          <td class="c"><button class="icon-btn" id="ed-cancel" title="取消修改">${icon("x")}</button></td></tr>`;
+        continue;
+      }
+      h += `<tr><td class="l">${esc(r["日期"])}</td><td class="l">${esc(v.symbol)}</td><td class="l">${esc(nameOf(r))}</td>
+        <td class="c" style="color:${v.isSell ? C.down : C.up}">${esc(r["買賣"])}</td><td>${fmt(v.price, 2)}</td><td>${fmt(v.shares)}</td>
+        <td>${fmt(v.amount)}</td><td>${fmt(v.fee)}</td><td>${fmt(v.tax)}</td>
+        <td class="c"><button class="icon-btn" data-del="${i}" title="刪除這筆" ${editing !== null ? "disabled" : ""}>${icon("trash")}</button></td>
+        <td class="c"><button class="icon-btn" data-edit="${i}" title="編輯這筆" ${editing !== null ? "disabled" : ""}>${icon("edit")}</button></td></tr>`;
+    }
+    h += "</tbody></table></div>" + pager("bottom");
+    el.innerHTML = h;
+    bindUndo(el);
+
+    $$("[data-pgsize]", el).forEach((s) => s.addEventListener("change", () => { ui.pgSize = s.value === "全部" ? "全部" : Number(s.value); ui.pgNo = 1; render(); }));
+    $$("[data-pgno]", el).forEach((s) => s.addEventListener("change", () => { ui.pgNo = Number(s.value); render(); }));
+    $$("[data-step]", el).forEach((b) => b.addEventListener("click", () => { ui.pgNo += Number(b.dataset.step); render(); }));
+    $$("[data-filter]", el).forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); ui.openFilter = ui.openFilter === b.dataset.filter ? null : b.dataset.filter; render(); }));
+    $$("[data-fclose]", el).forEach((b) => b.addEventListener("click", () => { ui.openFilter = null; render(); }));
+    $$("[data-fclear]", el).forEach((b) => b.addEventListener("click", () => { if (b.dataset.fclear === "sym") ui.fSym = []; else ui.fName = []; ui.pgNo = 1; render(); }));
+    $$("[data-fopt]", el).forEach((c) => c.addEventListener("change", () => {
+      const list = c.dataset.fopt === "sym" ? ui.fSym : ui.fName;
+      const k = list.indexOf(c.value);
+      if (c.checked && k < 0) list.push(c.value);
+      if (!c.checked && k >= 0) list.splice(k, 1);
+      ui.pgNo = 1; render();
+    }));
+    $$("[data-del]", el).forEach((b) => b.addEventListener("click", () => deleteRow(Number(b.dataset.del))));
+    $$("[data-edit]", el).forEach((b) => b.addEventListener("click", () => { ui.editing = Number(b.dataset.edit); ui.edConfirm = null; render(); }));
+    if (editing !== null && $("#ed-save", el)) {
+      const upd = () => {
+        const c = $("#ed-symbol", el).value.trim().toUpperCase();
+        $("#ed-name", el).textContent = lookupName(c) || (c ? "查無此代號" : "");
+        $("#ed-amount", el).textContent = fmt((Number($("#ed-price", el).value) || 0) * (Number($("#ed-shares", el).value) || 0));
+      };
+      ["#ed-symbol", "#ed-price", "#ed-shares"].forEach((id) => $(id, el).addEventListener("input", upd));
+      $("#ed-save", el).addEventListener("click", () => saveEdit(editing, el));
+      $("#ed-cancel", el).addEventListener("click", () => { ui.editing = null; render(); });
+    }
+  }
+
+  function bindUndo(el) {
+    const u = $("#undo", el);
+    if (u) u.addEventListener("click", () => { db.trades.push(ui.lastDeleted); ui.lastDeleted = null; saveDB(); recompute(); });
+  }
+
+  function deleteRow(i) {
+    ui.lastDeleted = { ...db.trades[i] };
+    db.trades.splice(i, 1);
+    saveDB();
+    recompute();
+  }
+
+  function saveEdit(i, el) {
+    let code = $("#ed-symbol", el).value.trim();
+    code = code ? code.split(/\s+/)[0].toUpperCase() : "";
+    const price = $("#ed-price", el).value, shares = $("#ed-shares", el).value;
+    if (!code || !Number(price) || !Number(shares)) { ui.editMsg = ["error", "代號、價格、股數都要填。"]; return render(); }
+    if (!E.isValidSymbol(code)) { ui.editMsg = ["error", `代號「${code}」格式不正確（例如 2330、00631L）。`]; return render(); }
+    const day = E.normDate($("#ed-date", el).value), side = $("#ed-side", el).value;
+    if (!day) { ui.editMsg = ["error", "日期不正確。"]; return render(); }
+    const fee = $("#ed-fee", el).value.trim(), tax = $("#ed-tax", el).value.trim();
+    for (const [lbl, v] of [["手續費", fee], ["交易稅", tax]]) {
+      try { E.parseAmount(v); } catch (e) { ui.editMsg = ["error", `${lbl}「${v}」不正確：請填 0 以上的數字，或留空自動計算。`]; return render(); }
+    }
+    const qty = Math.trunc(Number(shares));
+    const sig = JSON.stringify([i, day, code, side, qty, Number(price)]);
+    if (side === "賣" && ui.edConfirm !== sig) {
+      const held = sharesHeld(code, day, i);
+      if (qty > held + 1e-6) {
+        ui.edConfirm = sig;
+        ui.editMsg = ["warn", `${slash(day)} 當天你只持有 ${fmt(held)} 股 ${code}，卻要賣出 ${fmt(qty)} 股。如果確定沒錯，請再按一次勾勾儲存。`];
+        // 保留畫面上正在改的值
+        return;
+      }
+    }
+    ui.edConfirm = null;
+    const old = db.trades[i];
+    const name = lookupName(code) || (String(old["代號"]).toUpperCase() === code ? old["名稱"] : "");
+    db.trades[i] = { ...old, 日期: day, 代號: code, 名稱: name, 買賣: side, 價格: String(Number(price)), 股數: String(qty), 手續費: fee, 交易稅: tax };
+    saveDB();
+    ui.editing = null;
+    ui.editDone = `已更新：${day} ${side} ${code} ${qty} 股 @ ${price}`;
+    recompute();
+  }
+
+  // ------------------------------------------------------------ 股利
+  function renderDivs(el) {
+    if (!ui.divDraft) ui.divDraft = db.dividends.map((r) => ({ ...r }));
+    const rows = ui.divDraft;
+    el.innerHTML = `<p>預設會依證交所、櫃買中心的除息資料 × 你的持股<b>自動估算現金股利</b>（扣匯費 10 元、單筆滿 2 萬扣二代健保 2.11%），記在除息日。</p>
+      <p>如果某檔股票你想用實際入帳金額，在下表新增紀錄即可；<b>只要該代號有手動紀錄，該代號就不再自動估算</b>。</p>
+      <div class="tscroll"><table class="grid divs" style="max-width:820px"><thead><tr><th>日期</th><th>代號</th><th>實收金額</th><th>備註</th><th>刪除</th></tr></thead><tbody>
+      ${rows.map((r, k) => `<tr><td><input type="date" data-dv="${k}" data-k="日期" value="${esc(E.normDate(r["日期"]) || "")}"></td>
+        <td><input data-dv="${k}" data-k="代號" value="${esc(r["代號"])}"></td>
+        <td><input type="number" min="0" step="1" data-dv="${k}" data-k="實收金額" value="${esc(r["實收金額"])}"></td>
+        <td><input data-dv="${k}" data-k="備註" value="${esc(r["備註"])}"></td>
+        <td class="c"><button class="icon-btn" data-dvdel="${k}" title="刪除這列">${icon("trash")}</button></td></tr>`).join("")}
+      ${rows.length ? "" : '<tr><td colspan="5" class="c" style="color:var(--muted)">沒有手動股利紀錄</td></tr>'}
+      </tbody></table></div>
+      <div style="display:flex;gap:.6rem;margin:.8rem 0"><button class="btn" id="dv-add">${icon("plus")}新增一列</button>
+        <button class="btn primary" id="dv-save">${icon("save")}儲存股利紀錄</button></div>${msgBox(ui.divMsg)}
+      ${result.divLog.length ? `<h3>已計入的股利</h3><div class="tscroll"><table class="grid num" style="max-width:820px"><thead><tr>
+        <th>日期</th><th>代號</th><th>每股</th><th>持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
+        ${result.divLog.map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td>${x["每股"] === null ? "-" : x["每股"]}</td>
+          <td>${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
+        </tbody></table></div>` : ""}`;
+    ui.divMsg = null;
+    $$("[data-dv]", el).forEach((inp) => inp.addEventListener("input", () => { rows[Number(inp.dataset.dv)][inp.dataset.k] = inp.value; }));
+    $$("[data-dvdel]", el).forEach((b) => b.addEventListener("click", () => { rows.splice(Number(b.dataset.dvdel), 1); render(); }));
+    $("#dv-add", el).addEventListener("click", () => { rows.push({ 日期: taipeiNow().date, 代號: "", 實收金額: "", 備註: "" }); render(); });
+    $("#dv-save", el).addEventListener("click", () => {
+      const out = [];
+      for (const r of rows) {
+        if (DIV_COLUMNS.every((k) => E.isBlank(r[k]))) continue;
+        const d = E.normDate(r["日期"]), c = String(r["代號"] || "").trim().toUpperCase(), a = E.toNumber(r["實收金額"]);
+        if (!d || !E.isValidSymbol(c) || !(a >= 0)) { ui.divMsg = ["error", "每一列都要填日期、正確的代號（例如 2330）和 0 以上的實收金額。"]; return render(); }
+        out.push({ 日期: d, 代號: c, 實收金額: String(a), 備註: String(r["備註"] || "") });
+      }
+      db.dividends = out;
+      saveDB();
+      ui.divDraft = null;
+      ui.divMsg = ["ok", "已儲存！"];
+      recompute();
+    });
+  }
+
+  // ------------------------------------------------------------ 設定、備份
+  function renderSettings(el) {
+    if (!ui.setDraft) ui.setDraft = { ...db.settings };
+    const s = ui.setDraft;
+    const last = db.lastBackup ? new Date(db.lastBackup) : null;
+    const lastTxt = last ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(last) + "（台灣時間）" : "還沒有下載過";
+    el.innerHTML = `<h3>手續費</h3>
+      <div class="set-grid"><label class="f" style="grid-column:1/-1;max-width:600px">手續費折扣（6 折填 0.6，2.8 折填 0.28，沒折扣填 1）
+        <input type="number" data-set="fee_discount" min="0" max="1" step="0.01" value="${s.fee_discount}"></label>
+        <label class="f">整股最低手續費<input type="number" data-set="min_fee_lot" min="0" max="100" step="1" value="${s.min_fee_lot}"></label>
+        <label class="f">零股最低手續費<input type="number" data-set="min_fee_odd" min="0" max="100" step="1" value="${s.min_fee_odd}"></label></div>
+      <h3>證交稅</h3>
+      <div class="set-grid"><label class="f">股票<input type="number" data-set="stock_tax" min="0" max="0.01" step="0.0005" value="${s.stock_tax}"></label>
+        <label class="f">ETF（00 開頭）<input type="number" data-set="etf_tax" min="0" max="0.01" step="0.0005" value="${s.etf_tax}"></label>
+        <label class="f">債券 ETF（00 開頭、B 結尾）<input type="number" data-set="bond_etf_tax" min="0" max="0.01" step="0.0005" value="${s.bond_etf_tax}"></label></div>
+      <p class="caption">當沖、或其他特殊稅率，請直接在交易紀錄的「交易稅」欄填實際金額。</p>
+      <h3>成本計算</h3>
+      <div class="radio"><label><input type="radio" name="cm" value="fifo" ${s.cost_method !== "average" ? "checked" : ""}>先進先出（與元大 app 相同）</label>
+        <label><input type="radio" name="cm" value="average" ${s.cost_method === "average" ? "checked" : ""}>移動平均</label></div>
+      <h3>圖表</h3>
+      <div class="set-grid"><label class="f" style="grid-column:1/-1;max-width:600px">損益折線圖 Y 軸級距（元，填 0 = 自動）
+        <input type="number" data-set="chart_y_step" min="0" step="10000" value="${s.chart_y_step}"></label></div>
+      <h3>股利</h3>
+      <label style="display:flex;gap:.4rem;align-items:center;cursor:pointer"><input type="checkbox" id="autodiv" ${s.auto_dividends ? "checked" : ""}>自動估算現金股利</label>
+      <div style="margin-top:1.2rem"><button class="btn primary" id="set-save">${icon("save")}儲存設定</button></div>${msgBox(ui.setMsg)}
+      <div class="section-line"></div>
+      <h3>資料備份</h3>
+      <p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份。</p>
+      <p class="caption">上次下載備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
+      <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn primary" id="bk-down">${icon("download")}下載備份</button>
+        <button class="btn" id="bk-up">${icon("upload")}匯入備份</button><input type="file" id="bk-file" accept=".json,.csv,application/json,text/csv" class="hidden"></div>
+      <p class="caption">匯入備份會用檔案裡的資料<b>取代</b>目前的資料。也可以匯入舊版網站的交易紀錄 trades.csv（只取代交易紀錄）。</p>
+      ${msgBox(ui.backupMsg)}`;
+    ui.setMsg = null; ui.backupMsg = null;
+    $$("[data-set]", el).forEach((inp) => inp.addEventListener("input", () => { s[inp.dataset.set] = inp.value === "" ? "" : Number(inp.value); }));
+    $$('input[name="cm"]', el).forEach((r) => r.addEventListener("change", () => { s.cost_method = r.value; }));
+    $("#autodiv", el).addEventListener("change", (e) => { s.auto_dividends = e.target.checked; });
+    $("#set-save", el).addEventListener("click", () => {
+      const lim = { fee_discount: [0, 1], min_fee_lot: [0, 100], min_fee_odd: [0, 100], stock_tax: [0, 0.01], etf_tax: [0, 0.01], bond_etf_tax: [0, 0.01], chart_y_step: [0, 1e7] };
+      for (const [k, [lo, hi]] of Object.entries(lim)) {
+        if (!isNum(s[k]) || s[k] < lo || s[k] > hi) { ui.setMsg = ["error", "有欄位的數字不在允許的範圍內，請檢查。"]; return render(); }
+      }
+      for (const k of ["min_fee_lot", "min_fee_odd", "chart_y_step"]) s[k] = Math.trunc(s[k]);
+      db.settings = { ...db.settings, ...s };
+      saveDB();
+      ui.setDraft = null;
+      ui.setMsg = ["ok", "已儲存！"];
+      recompute();
+    });
+    $("#bk-down", el).addEventListener("click", downloadBackup);
+    $("#bk-up", el).addEventListener("click", () => $("#bk-file", el).click());
+    $("#bk-file", el).addEventListener("change", (e) => { const f = e.target.files[0]; if (f) importFile(f); e.target.value = ""; });
+  }
+
+  function downloadBackup() {
+    const t = taipeiNow();
+    const payload = { app: "side_project_stock", version: 1, exported: new Date().toISOString(),
+      trades: db.trades, dividends: db.dividends, settings: db.settings, recent: db.recent };
+    const blob = new Blob([JSON.stringify(payload, null, 1)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `台股損益備份-${t.stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    db.lastBackup = new Date().toISOString();
+    saveDB();
+    ui.backupMsg = ["ok", `已下載備份（${a.download}），請把檔案存在安全的地方。`];
+    render();
+  }
+
+  function parseCSV(text) {
+    text = text.replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [], f = "", q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ",") { row.push(f); f = ""; }
+      else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+      else f += ch;
+    }
+    if (f !== "" || row.length) { row.push(f); rows.push(row); }
+    if (!rows.length) return [];
+    const head = rows[0].map((h) => h.trim());
+    return rows.slice(1).filter((r) => r.some((x) => x.trim() !== "")).map((r) => Object.fromEntries(head.map((h, k) => [h, r[k] ?? ""])));
+  }
+
+  async function importFile(file) {
+    const text = await file.text();
+    let next;
+    try {
+      if (/\.csv$/i.test(file.name) || !text.trim().startsWith("{")) {
+        const rows = parseCSV(text);
+        if (!rows.length || !("日期" in rows[0]) || !("代號" in rows[0])) throw new Error("CSV 第一列要有「日期」「代號」等欄位名稱");
+        next = normDB({ ...db, trades: rows });
+      } else {
+        const j = JSON.parse(text);
+        if (!Array.isArray(j.trades)) throw new Error("檔案裡沒有交易紀錄");
+        next = normDB({ ...j, lastBackup: new Date().toISOString() });
+      }
+    } catch (e) {
+      ui.backupMsg = ["error", `無法匯入「${file.name}」：${e.message}`];
+      return render();
+    }
+    if (!confirm(`匯入後會取代目前的資料：\n目前 ${db.trades.length} 筆交易 → 匯入 ${next.trades.length} 筆交易。\n確定要匯入嗎？`)) return;
+    db = next;
+    saveDB();
+    ui.divDraft = null; ui.setDraft = null; ui.editing = null; ui.lastDeleted = null; ui.fSym = []; ui.fName = [];
+    ui.backupMsg = ["ok", `已匯入 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利。`];
+    recompute();
+  }
+
+  // ------------------------------------------------------------ 盤中自動更新
+  // 平日 09:00–15:30（台灣時間）網頁開著時，每分鐘檢查一次；10 分鐘分組換了就重新抓股價（不用重新整理整頁）
+  setInterval(() => {
+    const t = taipeiNow(), m = t.hh * 60 + t.mm;
+    if (t.weekday >= 5 || m < 9 * 60 || m >= 15 * 60 + 30 || !result || !db.trades.length) return;
+    if (bucket() === ui.loadedBucket) return;
+    const a = document.activeElement;
+    if (ui.editing !== null || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))) return; // 正在輸入時先不要重畫
+    recompute(true);
+  }, 60000);
+
+  // 點表頭篩選以外的地方就關掉篩選視窗
+  document.addEventListener("click", (e) => {
+    if (ui.openFilter && !e.target.closest(".th-filter")) { ui.openFilter = null; render(); }
+  });
+
+  window.addEventListener("storage", (e) => { if (e.key === STORE_KEY) { db = loadDB(); recompute(); } });
+
+  (async function start() {
+    render();
+    await loadNames();
+    await recompute();
+  })();
+})();

@@ -1,0 +1,7 @@
+# 個人資料絕對不能上傳
+*.csv
+backup*.json
+台股損益備份*.json
+data/
+__pycache__/
+.DS_Store
