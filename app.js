@@ -205,7 +205,7 @@
 
   function allWarnings() {
     const w = [...result.problems, ...result.warnings];
-    if (loadError) w.unshift(`股價資料讀取失敗（${loadError.message}），請檢查網路後按「重新抓取股價」。`);
+    if (loadError) w.unshift(`股價資料讀取失敗（${loadError.message}），請檢查網路後重新整理網頁。`);
     return w;
   }
 
@@ -268,7 +268,7 @@
     const mvNow = view[view.length - 1]["市值"];
 
     el.innerHTML = `
-      <div class="price-bar"><span>${priceStatus()}</span><button class="btn" id="refresh">${icon("refresh")}重新抓取股價</button></div>
+      <div class="price-bar"><span>${priceStatus()}</span></div>
       ${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
       <div class="hero"><div class="k">當日損益　${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</div>
         <div class="v num" style="color:${colorOf(dayPnl)}">${signed(dayPnl)}</div>
@@ -288,7 +288,6 @@
       <p class="line-strong">區間損益：<span style="color:${colorOf(periodPnl)}">${signed(periodPnl)} 元</span></p>
       <div id="chart-pnl" class="chart"></div>
       <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：證交所、櫃買中心官方資料</p>`;
-    $("#refresh", el).addEventListener("click", async (e) => { e.currentTarget.disabled = true; await loadNames(); await recompute(true); });
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
 
     const xs = view.map((d) => d.date);
