@@ -6,6 +6,7 @@
   const params = new URLSearchParams(location.search);
   const DATA_BASE = params.get("data") || CFG.dataBase || "data/";
   const STORE_KEY = CFG.storeKey || "side_project_stock.v1";
+  const SYNC_KEY = STORE_KEY + ".sync"; // 雲端同步的設定（repo、通行碼）只存在這台裝置
   const WEEKDAYS = "一二三四五六日";
   const C = { ink: "#1F1D1A", muted: "#6B665F", line: "#E3DFD8", up: "#e53935", down: "#1e9e4a", neutral: "#8a8886" };
   const TRADE_COLUMNS = ["日期", "代號", "名稱", "買賣", "股數", "價格", "手續費", "交易稅", "備註"];
@@ -86,6 +87,7 @@
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     scheduleAutoBackup();
+    schedulePush();
   }
   function pushRecent(code) {
     db.recent = [code, ...db.recent.filter((s) => s !== code)].slice(0, 10);
@@ -166,7 +168,8 @@
 
   function render() {
     const top = $("#topbar");
-    top.innerHTML = backupBar() + `<nav class="tabs">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${t}</button>`).join("")}</nav>`;
+    top.innerHTML = syncBar() + backupBar() + `<nav class="tabs">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${t}</button>`).join("")}<span id="sync-status" class="sync-status">${esc(syncStatusText())}</span></nav>`;
+    bindSync(top);
     $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => { ui.tab = b.dataset.tab; ui.openFilter = null; render(); }));
     const bb = $("#bb-download", top);
     if (bb) bb.addEventListener("click", downloadBackup);
@@ -182,6 +185,7 @@
 
   function backupBar() {
     if (!db.trades.length) return "";
+    if (syncOn() && SYNC.state !== "error" && AUTO.state !== "need-permission" && AUTO.state !== "error") return ""; // 有雲端同步就等於有備份
     if (AUTO.state === "need-permission")
       return `<div class="msg warn"><div class="row"><span>自動備份暫停中：瀏覽器需要你再允許一次存取備份資料夾「${esc(AUTO.dir && AUTO.dir.name)}」。</span>
         <button class="btn" id="bb-resume">${icon("check")}繼續自動備份</button></div></div>`;
@@ -732,13 +736,17 @@
       <div style="margin-top:1.2rem"><button class="btn primary" id="set-save">${icon("save")}儲存設定</button></div>${msgBox(ui.setMsg)}
       <div class="section-line"></div>
       <h3>資料備份</h3>
-      <p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份。</p>
+      ${syncOn() ? `<p>已開啟雲端同步：你的交易紀錄、股利、設定存在這個瀏覽器，<b>也存在你的 Private repo</b>（${esc(sync.repo)}），每次存檔都有版本紀錄。下面的備份是額外的保險。</p>`
+        : "<p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份，或開啟下面的雲端同步。</p>"}
       <p class="caption">上次備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
       <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn primary" id="bk-down">${icon("download")}下載備份</button>
         <button class="btn" id="bk-up">${icon("upload")}匯入備份</button><input type="file" id="bk-file" accept=".json,.csv,application/json,text/csv" class="hidden"></div>
       <p class="caption">匯入備份會用檔案裡的資料<b>取代</b>目前的資料。也可以匯入舊版網站的交易紀錄 trades.csv（只取代交易紀錄）。</p>
       ${msgBox(ui.backupMsg)}
-      ${autoBackupSection()}`;
+      ${autoBackupSection()}
+      ${syncSection()}`;
+    ui.syncMsg = null;
+    bindSync(el);
     ui.setMsg = null; ui.backupMsg = null;
     $$("[data-set]", el).forEach((inp) => inp.addEventListener("input", () => { s[inp.dataset.set] = inp.value === "" ? "" : Number(inp.value); }));
     $$('input[name="cm"]', el).forEach((r) => r.addEventListener("change", () => { s.cost_method = r.value; }));
@@ -971,12 +979,252 @@
     if (ui.openFilter && !e.target.closest(".th-filter")) { ui.openFilter = null; render(); }
   });
 
-  window.addEventListener("storage", (e) => { if (e.key === STORE_KEY) { db = loadDB(); recompute(); } });
+  window.addEventListener("storage", (e) => {
+    if (e.key === STORE_KEY) { db = loadDB(); recompute(); }
+    if (e.key === SYNC_KEY) { sync = loadSync(); renderSyncStatus(); }
+  });
+
+  // ------------------------------------------------------------ 雲端同步（GitHub Private repo）
+  // 資料存在使用者自己的 Private repo 裡的 data.json；repo 名稱和通行碼只存在這台裝置的瀏覽器，不在程式碼裡。
+  // 每次存檔＝一個 commit（自動有版本歷史）；用 sha 判斷另一台裝置有沒有先改過，避免互相蓋掉。
+  const SYNC_FILE = "data.json";
+  const SYNC = { state: "off", error: null, conflict: null, pending: null };
+  let sync = loadSync();
+  if (syncOn()) SYNC.state = "idle";
+  function loadSync() { try { return JSON.parse(localStorage.getItem(SYNC_KEY) || "null") || {}; } catch (e) { return {}; } }
+  function saveSync() {
+    const { repo, token, sha, dirty, last } = sync;
+    localStorage.setItem(SYNC_KEY, JSON.stringify({ repo, token, sha, dirty, last }));
+  }
+  function syncOn() { return !!(sync.repo && sync.token); }
+
+  function b64encode(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  const b64decode = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, "")), (c) => c.charCodeAt(0)));
+
+  function ghFetch(path, token, opts = {}) {
+    return fetch(`https://api.github.com/repos/${path}`, { cache: "no-store", ...opts,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+        ...(opts.body ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) } });
+  }
+  function ghError(status) {
+    if (status === 401) return "通行碼不正確或已經過期，請到「設定」重新填一組";
+    if (status === 403) return "通行碼的權限不夠（Contents 要選 Read and write），或 GitHub 暫時限制查詢次數";
+    if (status === 404) return "找不到這個 repo，或通行碼沒有這個 repo 的權限";
+    return `GitHub 回應錯誤（${status}）`;
+  }
+  async function fetchRemote(repo, token) {
+    let r;
+    try { r = await ghFetch(`${repo}/contents/${SYNC_FILE}`, token); } catch (e) { throw new Error("連不上 GitHub，請檢查網路"); }
+    if (r.status === 404) {
+      const rr = await ghFetch(repo, token);
+      if (rr.ok) return { exists: false, sha: null, data: null };
+      throw new Error(ghError(rr.status));
+    }
+    if (!r.ok) throw new Error(ghError(r.status));
+    const j = await r.json();
+    let text = j.content ? b64decode(j.content) : "";
+    if (!text) { // 超過 1MB 的檔案要另外抓原始內容
+      const raw = await ghFetch(`${repo}/contents/${SYNC_FILE}`, token, { headers: { Accept: "application/vnd.github.raw+json" } });
+      text = await raw.text();
+    }
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error("雲端的 data.json 格式不對"); }
+    return { exists: true, sha: j.sha, data };
+  }
+  async function pushRemote() {
+    const t = taipeiNow();
+    const body = { message: `更新資料 ${t.date} ${String(t.hh).padStart(2, "0")}:${String(t.mm).padStart(2, "0")}（台灣時間）`, content: b64encode(backupJSON()) };
+    if (sync.sha) body.sha = sync.sha;
+    let r;
+    try { r = await ghFetch(`${sync.repo}/contents/${SYNC_FILE}`, sync.token, { method: "PUT", body: JSON.stringify(body) }); }
+    catch (e) { throw new Error("連不上 GitHub，請檢查網路"); }
+    if (r.status === 409 || r.status === 422) return "conflict";
+    if (!r.ok) throw new Error(ghError(r.status));
+    sync.sha = (await r.json()).content.sha;
+    return "ok";
+  }
+
+  function applyRemote(remote) {
+    db = normDB({ ...remote.data, lastBackup: db.lastBackup });
+    localStorage.setItem(STORE_KEY, JSON.stringify(db));
+    sync.sha = remote.sha;
+    sync.dirty = false;
+    sync.last = new Date().toISOString();
+    saveSync();
+    ui.divDraft = null; ui.setDraft = null; ui.editing = null; ui.lastDeleted = null;
+    scheduleAutoBackup();
+  }
+  const sameData = (a) => JSON.stringify([a.trades, a.dividends, a.settings]) === JSON.stringify([db.trades, db.dividends, db.settings]);
+
+  let pushTimer = null;
+  function schedulePush() {
+    if (!syncOn()) return;
+    sync.dirty = true;
+    saveSync();
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(doPush, 1200);
+    renderSyncStatus();
+  }
+  async function doPush() {
+    if (!syncOn() || SYNC.state === "conflict" || SYNC.state === "busy") return;
+    SYNC.state = "busy"; renderSyncStatus();
+    try {
+      const res = await pushRemote();
+      if (res === "ok") {
+        sync.dirty = false; sync.last = new Date().toISOString();
+        SYNC.state = "idle"; SYNC.error = null;
+      } else {
+        const remote = await fetchRemote(sync.repo, sync.token);
+        if (sameData(remote.data || {})) { sync.sha = remote.sha; sync.dirty = false; SYNC.state = "idle"; }
+        else { SYNC.state = "conflict"; SYNC.conflict = remote; }
+      }
+    } catch (e) { SYNC.state = "error"; SYNC.error = e.message; }
+    saveSync();
+    if (SYNC.state === "idle") renderSyncStatus(); else render();
+  }
+  async function pullRemote() {
+    if (!syncOn() || SYNC.state === "busy" || SYNC.state === "conflict") return;
+    SYNC.state = "busy"; renderSyncStatus();
+    try {
+      const remote = await fetchRemote(sync.repo, sync.token);
+      SYNC.state = "idle"; SYNC.error = null;
+      if (!remote.exists || remote.sha === sync.sha) {
+        if (!remote.exists) sync.sha = null;
+        if (sync.dirty || !remote.exists) { await doPush(); return; }
+        renderSyncStatus();
+        return;
+      }
+      if (sync.dirty && !sameData(remote.data)) { SYNC.state = "conflict"; SYNC.conflict = remote; render(); return; }
+      applyRemote(remote);
+      await recompute();
+    } catch (e) { SYNC.state = "error"; SYNC.error = e.message; render(); }
+  }
+
+  async function connectSync(repo, token) {
+    repo = repo.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "");
+    token = token.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { ui.syncMsg = ["error", "repo 的格式是「帳號/repo 名稱」，例如 hskwnid006/side_project_stock_data。"]; return render(); }
+    if (!token) { ui.syncMsg = ["error", "請貼上通行碼。"]; return render(); }
+    let remote;
+    try { remote = await fetchRemote(repo, token); } catch (e) { ui.syncMsg = ["error", `無法連線：${e.message}`]; return render(); }
+    const localHas = db.trades.length > 0 || db.dividends.length > 0;
+    if (remote.exists && localHas && !sameData(remote.data)) {
+      SYNC.pending = { repo, token, remote };
+      return render();
+    }
+    sync = { repo, token, sha: remote.sha, dirty: false, last: null };
+    saveSync();
+    SYNC.state = "idle"; SYNC.error = null;
+    if (remote.exists && !localHas) {
+      applyRemote(remote);
+      ui.syncMsg = ["ok", `已開始同步，從雲端載入 ${db.trades.length} 筆交易。`];
+      await recompute();
+    } else if (remote.exists) {
+      sync.last = new Date().toISOString(); saveSync();
+      ui.syncMsg = ["ok", "已開始同步（雲端和這台的資料一樣）。"];
+      render();
+    } else {
+      ui.syncMsg = ["ok", `已開始同步，這台的 ${db.trades.length} 筆交易已上傳到雲端。`];
+      sync.dirty = true; saveSync();
+      await doPush();
+      render();
+    }
+  }
+  async function resolvePending(useCloud) {
+    const p = SYNC.pending;
+    SYNC.pending = null;
+    sync = { repo: p.repo, token: p.token, sha: p.remote.sha, dirty: !useCloud, last: null };
+    saveSync();
+    SYNC.state = "idle";
+    if (useCloud) { applyRemote(p.remote); ui.syncMsg = ["ok", `已開始同步，改用雲端的 ${db.trades.length} 筆交易。`]; await recompute(); }
+    else { ui.syncMsg = ["ok", `已開始同步，用這台的 ${db.trades.length} 筆交易覆蓋雲端（雲端舊的資料在 GitHub 的版本歷史裡還找得到）。`]; await doPush(); render(); }
+  }
+  async function resolveConflict(useCloud) {
+    const remote = SYNC.conflict;
+    SYNC.conflict = null;
+    SYNC.state = "idle";
+    if (useCloud) { applyRemote(remote); await recompute(); }
+    else { sync.sha = remote.sha; sync.dirty = true; saveSync(); await doPush(); render(); }
+  }
+  function stopSync() {
+    sync = {}; localStorage.removeItem(SYNC_KEY);
+    SYNC.state = "off"; SYNC.error = null; SYNC.conflict = null; SYNC.pending = null;
+    ui.syncMsg = ["ok", "這台裝置已停止同步，通行碼已經從這台刪除（資料還留在這台和雲端）。"];
+    render();
+  }
+
+  function syncStatusText() {
+    if (!syncOn()) return "";
+    const tm = sync.last ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(sync.last)) : "";
+    if (SYNC.state === "busy") return "雲端同步中…";
+    if (SYNC.state === "error") return "雲端同步失敗";
+    if (SYNC.state === "conflict") return "雲端同步：等你選擇";
+    if (sync.dirty) return "有修改還沒上傳到雲端";
+    return `已同步到雲端${tm ? `（${tm}）` : ""}`;
+  }
+  function renderSyncStatus() { const el = $("#sync-status"); if (el) el.textContent = syncStatusText(); }
+
+  function syncBar() {
+    if (SYNC.state === "conflict" && SYNC.conflict) {
+      const n = (SYNC.conflict.data && SYNC.conflict.data.trades || []).length;
+      return `<div class="msg warn"><div class="row"><span>另一台裝置剛更新過雲端的資料（雲端 ${n} 筆交易），這台也有還沒上傳的修改（這台 ${db.trades.length} 筆）。要用哪一邊？</span>
+        <span style="display:flex;gap:.5rem;flex-wrap:wrap"><button class="btn" id="sc-cloud">用雲端的資料</button><button class="btn" id="sc-local">用這台的資料覆蓋雲端</button></span></div></div>`;
+    }
+    if (SYNC.state === "error") {
+      return `<div class="msg error"><div class="row"><span>雲端同步失敗：${esc(SYNC.error)}。資料還在這台，恢復後會自動補上傳。</span>
+        <button class="btn" id="sc-retry">${icon("refresh")}再試一次</button></div></div>`;
+    }
+    return "";
+  }
+
+  function syncSection() {
+    let h = '<div class="section-line"></div><h3>雲端同步（電腦、手機共用資料）</h3>';
+    if (SYNC.pending) {
+      const p = SYNC.pending, n = (p.remote.data.trades || []).length;
+      return h + `<div class="msg warn">雲端已經有資料（${n} 筆交易），這台也有資料（${db.trades.length} 筆交易），兩邊不一樣。要用哪一邊？
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem"><button class="btn" id="sp-cloud">用雲端的資料取代這台</button>
+        <button class="btn" id="sp-local">用這台的資料覆蓋雲端</button><button class="btn" id="sp-cancel">取消</button></div></div>`;
+    }
+    if (!syncOn()) {
+      return h + `<p>把資料存在你自己的 <b>Private repo</b>，電腦和手機打開網站都會讀到同一份最新的資料。每次存檔都會在 repo 留一個存檔點，改錯了可以找回以前的資料。</p>
+        <p class="caption">repo 名稱和通行碼只會存在這台裝置的瀏覽器裡，不會出現在網站的程式碼中；別人打開網站讀不到你的資料。每台裝置都要設定一次。</p>
+        <div class="set-grid two" style="max-width:820px">
+          <label class="f">Private repo（帳號/repo 名稱）<input id="sy-repo" placeholder="例如 hskwnid006/side_project_stock_data" autocomplete="off" value="${esc(ui.syncRepo || "")}"></label>
+          <label class="f">通行碼（GitHub fine-grained token）<input id="sy-token" type="password" placeholder="github_pat_ 開頭" autocomplete="off"></label></div>
+        <div style="margin-top:.9rem"><button class="btn primary" id="sy-connect">${icon("check")}連線並開始同步</button></div>${msgBox(ui.syncMsg)}`;
+    }
+    h += `<p class="caption">狀態：<b style="color:var(--ink)">${esc(syncStatusText())}</b>　・　repo：${esc(sync.repo)}　・　要找以前的資料：到 GitHub 打開這個 repo → data.json → History</p>
+      <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn" id="sy-now">${icon("refresh")}立即同步</button>
+      <button class="btn" id="sy-stop">${icon("x")}這台裝置停止同步</button></div>${msgBox(ui.syncMsg)}`;
+    return h;
+  }
+
+  function bindSync(root) {
+    const on = (id, fn) => { const b = $(id, root); if (b) b.addEventListener("click", fn); };
+    on("#sc-cloud", () => resolveConflict(true));
+    on("#sc-local", () => resolveConflict(false));
+    on("#sc-retry", () => { SYNC.state = "idle"; pullRemote(); });
+    on("#sp-cloud", () => resolvePending(true));
+    on("#sp-local", () => resolvePending(false));
+    on("#sp-cancel", () => { SYNC.pending = null; render(); });
+    on("#sy-connect", (e) => { e.currentTarget.disabled = true; ui.syncRepo = $("#sy-repo", root).value; connectSync($("#sy-repo", root).value, $("#sy-token", root).value); });
+    on("#sy-now", () => { SYNC.state = "idle"; pullRemote(); });
+    on("#sy-stop", () => { if (confirm("確定要讓這台裝置停止同步嗎？（通行碼會從這台刪除，資料不會刪）")) stopSync(); });
+  }
+
+  // 切回網站（例如從別的 app 回來）時，抓一次雲端最新的資料
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pullRemote(); });
 
   (async function start() {
     render();
     await initAutoBackup();
     await loadNames();
     await recompute();
+    await pullRemote();
   })();
 })();

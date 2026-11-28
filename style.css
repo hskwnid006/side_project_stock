@@ -21,6 +21,7 @@ p { line-height: 1.6; }
 .tabs { display: flex; gap: 1.6rem; border-bottom: 1px solid var(--line); margin-bottom: 1.1rem; overflow-x: auto; }
 .tabs button { background: none; border: none; padding: .6rem 0; font: 500 1rem var(--font); color: var(--muted);
   cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.sync-status { margin-left: auto; align-self: center; color: var(--muted); font-size: .85rem; white-space: nowrap; padding-left: 1rem; }
 .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--ink); }
 
 /* 按鈕：平面、小圓角；主要按鈕黑底白字，其他細框 */
