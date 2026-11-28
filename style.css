@@ -20,9 +20,11 @@ p { line-height: 1.6; }
 .hidden { display: none !important; }
 
 /* 分頁：貼平的文字，選中的加底線 */
-.tabs { display: flex; gap: 1.6rem; border-bottom: 1px solid var(--line); margin-bottom: 1.1rem; overflow-x: auto; }
+.tabs { display: flex; gap: 1.6rem; box-shadow: inset 0 -1px 0 var(--line); margin-bottom: 1.1rem;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; } /* 手機上分頁太多時可以左右滑，但不顯示捲軸 */
+.tabs::-webkit-scrollbar { display: none; }
 .tabs button { background: none; border: none; padding: .6rem 0; font: 500 1rem var(--font); color: var(--muted);
-  cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+  cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
 .sync-status { margin-left: auto; align-self: center; color: var(--muted); font-size: .85rem; white-space: nowrap; padding-left: 1rem; }
 .tabs button.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--ink); }
 
