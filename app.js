@@ -675,7 +675,7 @@
         <button class="btn primary" id="dv-save">${icon("save")}儲存股利紀錄</button></div>${msgBox(ui.divMsg)}
       ${result.divLog.length ? `<h3>已計入的股利</h3><div class="tscroll"><table class="grid num" style="max-width:820px"><thead><tr>
         <th>日期</th><th>代號</th><th>每股</th><th>持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
-        ${result.divLog.map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td>${x["每股"] === null ? "-" : x["每股"]}</td>
+        ${result.divLog.slice().reverse().map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td>${x["每股"] === null ? "-" : x["每股"]}</td>
           <td>${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
         </tbody></table></div>` : ""}`;
     ui.divMsg = null;
