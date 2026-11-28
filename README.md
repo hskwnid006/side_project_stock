@@ -26,6 +26,8 @@
 | `config.js` | 股價資料的位置 |
 | `vendor/plotly-basic-2.35.2.min.js` | 圖表元件（放在 repo 裡，不從外部網站載入；`index.html` 也設定了只執行本站程式） |
 | `tools/update_prices.py` | 抓官方股價（GitHub Actions 執行） |
+| `tools/bump_version.py` | 更新版本號（每次改網站、上傳前執行）；網站發現新版會自動重新載入 |
+| `version.json` | 目前的版本號 |
 | `.github/workflows/prices.yml` | 抓股價的排程 |
 
 `data` 分支的內容（自動產生，不要手動改）：

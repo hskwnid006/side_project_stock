@@ -1079,11 +1079,31 @@
   // 切回網站（例如從別的 app 回來）時，抓一次雲端最新的資料
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pullRemote(); });
 
+  // ------------------------------------------------------------ 新版本自動更新
+  // 每次上傳新版都會改 version.json；網站開著時定期檢查，發現有新版就更新暫存檔並重新載入，不用等瀏覽器的 10 分鐘暫存。
+  const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "dev";
+  async function checkNewVersion() {
+    if (APP_VERSION === "dev") return;
+    if (ui.editing !== null || SYNC.state === "busy" || (sync && sync.dirty)) return; // 正在編輯或還沒上傳完，先不要重新載入
+    const a = document.activeElement;
+    if (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
+    let latest;
+    try { latest = (await (await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })).json()).version; } catch (e) { return; }
+    if (!latest || latest === APP_VERSION) return;
+    if (sessionStorage.getItem("pnl-reloaded-for") === latest) return; // 已經重新載入過一次還是舊的，就不要一直重來
+    sessionStorage.setItem("pnl-reloaded-for", latest);
+    try { await Promise.all([fetch("./", { cache: "reload" }), fetch("index.html", { cache: "reload" })]); } catch (e) { /* 沒關係 */ }
+    location.reload();
+  }
+  setInterval(checkNewVersion, 5 * 60000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkNewVersion(); });
+
   (async function start() {
     render();
     try { indexedDB.deleteDatabase("side_project_stock"); } catch (e) { /* 清掉舊版「自動備份到資料夾」留下的設定 */ }
     await loadNames();
     await recompute();
     await pullRemote();
+    checkNewVersion();
   })();
 })();
