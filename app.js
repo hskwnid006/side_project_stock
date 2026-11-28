@@ -85,6 +85,7 @@
   function saveDB() {
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    scheduleAutoBackup();
   }
   function pushRecent(code) {
     db.recent = [code, ...db.recent.filter((s) => s !== code)].slice(0, 10);
@@ -169,6 +170,10 @@
     $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => { ui.tab = b.dataset.tab; ui.openFilter = null; render(); }));
     const bb = $("#bb-download", top);
     if (bb) bb.addEventListener("click", downloadBackup);
+    const br = $("#bb-resume", top);
+    if (br) br.addEventListener("click", resumeAutoBackup);
+    const bc = $("#bb-choose", top);
+    if (bc) bc.addEventListener("click", chooseBackupDir);
     const view = $("#view");
     view.innerHTML = "";
     if (!result) { view.innerHTML = '<p class="caption">載入中…</p>'; return; }
@@ -177,11 +182,18 @@
 
   function backupBar() {
     if (!db.trades.length) return "";
+    if (AUTO.state === "need-permission")
+      return `<div class="msg warn"><div class="row"><span>自動備份暫停中：瀏覽器需要你再允許一次存取備份資料夾「${esc(AUTO.dir && AUTO.dir.name)}」。</span>
+        <button class="btn" id="bb-resume">${icon("check")}繼續自動備份</button></div></div>`;
+    if (AUTO.state === "error")
+      return `<div class="msg error"><div class="row"><span>自動備份失敗（${esc(AUTO.error)}），可能是資料夾被移動或刪除了。</span>
+        <button class="btn" id="bb-choose">${icon("download")}重新選擇備份資料夾</button></div></div>`;
     const days = db.lastBackup ? Math.floor((Date.now() - new Date(db.lastBackup).getTime()) / 86400000) : null;
     if (days !== null && days < 7) return "";
     const txt = days === null ? "還沒有下載過備份。" : `已經 ${days} 天沒有下載備份了。`;
     return `<div class="msg warn"><div class="row"><span>${txt}你的資料只存在這個瀏覽器裡，建議定期下載備份。</span>
-      <button class="btn" id="bb-download">${icon("download")}下載備份</button></div></div>`;
+      <span style="display:flex;gap:.5rem;flex-wrap:wrap">${AUTO.supported ? `<button class="btn" id="bb-choose">${icon("save")}開啟自動備份</button>` : ""}
+      <button class="btn" id="bb-download">${icon("download")}下載備份</button></span></div></div>`;
   }
 
   const msgBox = (m) => (m ? `<div class="msg ${m[0]}">${esc(m[1])}</div>` : "");
@@ -721,11 +733,12 @@
       <div class="section-line"></div>
       <h3>資料備份</h3>
       <p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份。</p>
-      <p class="caption">上次下載備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
+      <p class="caption">上次備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
       <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn primary" id="bk-down">${icon("download")}下載備份</button>
         <button class="btn" id="bk-up">${icon("upload")}匯入備份</button><input type="file" id="bk-file" accept=".json,.csv,application/json,text/csv" class="hidden"></div>
       <p class="caption">匯入備份會用檔案裡的資料<b>取代</b>目前的資料。也可以匯入舊版網站的交易紀錄 trades.csv（只取代交易紀錄）。</p>
-      ${msgBox(ui.backupMsg)}`;
+      ${msgBox(ui.backupMsg)}
+      ${autoBackupSection()}`;
     ui.setMsg = null; ui.backupMsg = null;
     $$("[data-set]", el).forEach((inp) => inp.addEventListener("input", () => { s[inp.dataset.set] = inp.value === "" ? "" : Number(inp.value); }));
     $$('input[name="cm"]', el).forEach((r) => r.addEventListener("change", () => { s.cost_method = r.value; }));
@@ -745,6 +758,140 @@
     $("#bk-down", el).addEventListener("click", downloadBackup);
     $("#bk-up", el).addEventListener("click", () => $("#bk-file", el).click());
     $("#bk-file", el).addEventListener("change", (e) => { const f = e.target.files[0]; if (f) importFile(f); e.target.value = ""; });
+    const on = (id, fn) => { const b = $(id, el); if (b) b.addEventListener("click", fn); };
+    on("#ab-choose", chooseBackupDir);
+    on("#ab-resume", resumeAutoBackup);
+    on("#ab-now", async () => { const ok = await autoBackupNow(); ui.backupMsg = ok ? ["ok", "已備份到電腦資料夾。"] : ["error", `備份失敗：${AUTO.error || "請重新選擇資料夾"}`]; render(); });
+    on("#ab-stop", stopAutoBackup);
+  }
+
+  // ------------------------------------------------------------ 自動備份到電腦資料夾（電腦版 Chrome、Edge）
+  // 選好資料夾後，每次資料有變動就把備份寫進去：每天一個檔案（同一天覆蓋），只保留最近 14 天。
+  const AUTO = { supported: typeof window.showDirectoryPicker === "function", dir: null, state: "off", last: null, error: null };
+  const AUTO_KEEP = 14;
+  const AUTO_RE = /^台股損益備份-\d{8}\.json$/;
+
+  function idbOpen() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open("side_project_stock", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  async function idbGet(k) {
+    const d = await idbOpen();
+    return new Promise((res, rej) => { const q = d.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  }
+  async function idbSet(k, v) {
+    const d = await idbOpen();
+    return new Promise((res, rej) => {
+      const tx = d.transaction("kv", "readwrite");
+      if (v === undefined) tx.objectStore("kv").delete(k); else tx.objectStore("kv").put(v, k);
+      tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  function backupJSON() {
+    return JSON.stringify({ app: "side_project_stock", version: 1, exported: new Date().toISOString(),
+      trades: db.trades, dividends: db.dividends, settings: db.settings, recent: db.recent }, null, 1);
+  }
+
+  async function initAutoBackup() {
+    if (!AUTO.supported) return;
+    try { AUTO.dir = (await idbGet("backupDir")) || null; } catch (e) { AUTO.dir = null; }
+    if (!AUTO.dir) return;
+    try {
+      const p = await AUTO.dir.queryPermission({ mode: "readwrite" });
+      AUTO.state = p === "granted" ? "ok" : "need-permission";
+    } catch (e) { AUTO.state = "error"; AUTO.error = e.message; }
+    if (AUTO.state === "ok") await autoBackupNow();
+  }
+
+  async function chooseBackupDir() {
+    try {
+      const dir = await window.showDirectoryPicker({ id: "pnl-backup", mode: "readwrite", startIn: "documents" });
+      AUTO.dir = dir;
+      AUTO.state = "ok";
+      try { await idbSet("backupDir", dir); } catch (e) { /* 記不住資料夾時，這次開著網頁還是可以備份 */ }
+      const ok = await autoBackupNow();
+      ui.backupMsg = ok ? ["ok", `已開啟自動備份，備份會存在「${dir.name}」資料夾。`] : ["error", `無法寫入這個資料夾：${AUTO.error}`];
+    } catch (e) {
+      if (e.name !== "AbortError") ui.backupMsg = ["error", `無法使用這個資料夾：${e.message}（建議在「文件」裡新增一個資料夾，例如「台股損益備份」）`];
+    }
+    render();
+  }
+
+  async function resumeAutoBackup() {
+    if (!AUTO.dir) return chooseBackupDir();
+    try {
+      const p = await AUTO.dir.requestPermission({ mode: "readwrite" });
+      AUTO.state = p === "granted" ? "ok" : "need-permission";
+    } catch (e) { AUTO.state = "error"; AUTO.error = e.message; }
+    if (AUTO.state === "ok") await autoBackupNow();
+    render();
+  }
+
+  async function stopAutoBackup() {
+    AUTO.dir = null; AUTO.state = "off"; AUTO.last = null; AUTO.error = null;
+    try { await idbSet("backupDir", undefined); } catch (e) { /* 沒關係 */ }
+    ui.backupMsg = ["ok", "已停止自動備份（資料夾裡的備份檔不會被刪除）。"];
+    render();
+  }
+
+  async function autoBackupNow() {
+    if (!AUTO.dir || AUTO.state !== "ok") return false;
+    try {
+      const name = `台股損益備份-${taipeiNow().date.replace(/-/g, "")}.json`;
+      const fh = await AUTO.dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(backupJSON());
+      await w.close();
+      const olds = [];
+      for await (const [n, h] of AUTO.dir.entries()) if (h.kind === "file" && AUTO_RE.test(n)) olds.push(n);
+      olds.sort();
+      for (const n of olds.slice(0, -AUTO_KEEP)) await AUTO.dir.removeEntry(n);
+      AUTO.last = new Date();
+      AUTO.error = null;
+      db.lastBackup = AUTO.last.toISOString();
+      localStorage.setItem(STORE_KEY, JSON.stringify(db)); // 不呼叫 saveDB，避免又排一次備份
+      return true;
+    } catch (e) {
+      AUTO.error = e.message;
+      AUTO.state = e.name === "NotAllowedError" || e.name === "SecurityError" ? "need-permission" : "error";
+      return false;
+    }
+  }
+
+  let autoTimer = null;
+  function scheduleAutoBackup() {
+    if (AUTO.state !== "ok") return;
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(async () => {
+      const before = AUTO.state;
+      await autoBackupNow();
+      if (ui.tab === "settings" || AUTO.state !== before) render();
+    }, 1500);
+  }
+
+  function autoBackupSection() {
+    const fmtTime = (d) => new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(d) + "（台灣時間）";
+    let h = '<h4 style="margin-top:1.6rem">自動備份到電腦資料夾</h4>';
+    if (!AUTO.supported) {
+      return h + '<p class="caption">你的瀏覽器不支援自動備份（只有電腦版的 Chrome、Edge 可以用），請定期按「下載備份」。</p>';
+    }
+    if (AUTO.state === "off") {
+      return h + `<p>選一個電腦裡的資料夾，之後每次新增、修改、刪除資料，網站都會<b>自動</b>把備份存進去，不用再按「下載備份」。每天一個檔案，只保留最近 ${AUTO_KEEP} 天。</p>
+        <p class="caption">建議在「文件」裡新增一個資料夾，例如「台股損益備份」。瀏覽器會問你要不要允許網站存取這個資料夾，請按允許；如果有「每次造訪都允許」之類的選項，選它以後打開網站就不用再按。</p>
+        <button class="btn primary" id="ab-choose">${icon("download")}選擇備份資料夾</button>`;
+    }
+    const status = AUTO.state === "ok" ? "開啟中" : AUTO.state === "need-permission" ? "暫停中（需要你再允許一次）" : `失敗：${esc(AUTO.error)}`;
+    h += `<p class="caption">自動備份：<b style="color:var(--ink)">${status}</b>　・　資料夾：${esc(AUTO.dir && AUTO.dir.name)}　・　上次自動備份：${AUTO.last ? fmtTime(AUTO.last) : "還沒有"}</p>
+      <div style="display:flex;gap:.6rem;flex-wrap:wrap">`;
+    if (AUTO.state === "need-permission") h += `<button class="btn primary" id="ab-resume">${icon("check")}繼續自動備份</button>`;
+    if (AUTO.state === "ok") h += `<button class="btn" id="ab-now">${icon("save")}立即備份</button>`;
+    h += `<button class="btn" id="ab-choose">換一個資料夾</button><button class="btn" id="ab-stop">${icon("x")}停止自動備份</button></div>`;
+    return h;
   }
 
   function downloadBackup() {
@@ -828,6 +975,7 @@
 
   (async function start() {
     render();
+    await initAutoBackup();
     await loadNames();
     await recompute();
   })();
