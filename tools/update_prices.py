@@ -324,6 +324,37 @@ def write_names(store: Store):
     out = {k: v[:2] for k, v in names.items() if v[2] >= cutoff}
     Store._write(store.root / "names.json", out)
     log(f"names.json：{len(out)} 檔")
+    write_recent(store, list(out))
+
+
+RECENT_DAYS = 3  # 瀏覽器每天會重新下載一次完整股價，所以只需要補最近幾天
+
+
+def write_recent(store: Store, codes):
+    """recent.json：全市場「最近幾個交易日」的收盤價和除權息（含已公布、還沒到的除權息日）。
+
+    網站把每檔的完整股價存在使用者的瀏覽器裡，一天只重新下載一次；平常只拿這一個小檔案補最新的幾天，
+    就不用每次都下載十幾個檔案。
+    """
+    days = sorted(store.state["trading"])[-RECENT_DAYS:]
+    if not days:
+        return
+    start = days[0]
+    p = {}
+    for code in codes:
+        rec = store.sym(code)
+        idx = [i for i, d in enumerate(rec["d"]) if d >= start]
+        item = {"d": [rec["d"][i] for i in idx], "c": [rec["c"][i] for i in idx]}
+        div = {d: v for d, v in rec["div"].items() if d >= start}
+        split = {d: v for d, v in rec["split"].items() if d >= start}
+        if div:
+            item["div"] = div
+        if split:
+            item["split"] = split
+        if idx or div or split:
+            p[code] = item
+    Store._write(store.root / "recent.json", {"updated": now_tw().isoformat(timespec="seconds"), "from": start, "p": p})
+    log(f"recent.json：{len(p)} 檔，{start} 起")
 
 
 # ---------------------------------------------------------------- 盤中

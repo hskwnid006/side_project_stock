@@ -121,26 +121,63 @@
   let result = null;
 
   function bucket() { const t = taipeiNow(); return `${t.date}-${t.hh}-${Math.floor(t.mm / 10)}`; }
-  async function fetchJSON(path) {
-    const r = await fetch(`${DATA_BASE}${path}?t=${bucket()}`, { cache: "no-cache" });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.json();
+  // 讀股價檔：失敗會等一下再試（最多 3 次）；錯誤訊息寫清楚原因，方便查問題
+  async function fetchJSON(path, tries = 3) {
+    let lastErr;
+    for (let i = 0; i < tries; i++) {
+      try {
+        const r = await fetch(`${DATA_BASE}${path}?t=${bucket()}`, { cache: "no-cache" });
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error(r.status === 429 ? "GitHub 暫時限制下載（429）" : `GitHub 回應錯誤（${r.status}）`);
+        return await r.json();
+      } catch (e) {
+        lastErr = e instanceof TypeError ? new Error("網路連不上") : e;
+        if (i < tries - 1) await new Promise((res) => setTimeout(res, 1500 * (i + 1)));
+      }
+    }
+    throw lastErr;
   }
+
+  // 瀏覽器裡的股價快取：每檔的完整股價一天只下載一次，平常只拿 recent.json（最近幾天）和 intraday.json（盤中價）
+  const PCACHE_KEY = STORE_KEY + ".prices";
+  let priceCache = (() => { try { return JSON.parse(localStorage.getItem(PCACHE_KEY) || "null") || {}; } catch (e) { return {}; } })();
+  function savePriceCache() { try { localStorage.setItem(PCACHE_KEY, JSON.stringify(priceCache)); } catch (e) { /* 空間不夠就不存，下次再下載 */ } }
+  let loadNote = null; // 讀不到最新資料、先用上次存的資料時的說明
+
   async function loadNames() {
-    try {
-      const j = await fetchJSON("names.json");
-      names = {};
-      for (const [k, v] of Object.entries(j || {})) names[k] = Array.isArray(v) ? v[0] : v;
-    } catch (e) { /* 名稱抓不到不影響計算 */ }
+    const today = taipeiNow().date, c = priceCache.names;
+    let j = c && c.day === today ? c.data : null;
+    if (!j) {
+      try { j = await fetchJSON("names.json"); if (j) { priceCache.names = { day: today, data: j }; savePriceCache(); } }
+      catch (e) { j = c ? c.data : null; } // 名稱抓不到不影響計算，先用上次的
+    }
+    names = {};
+    for (const [k, v] of Object.entries(j || {})) names[k] = Array.isArray(v) ? v[0] : v;
   }
-  async function loadPrices(symbols, force) {
-    loadError = null;
-    const need = symbols.filter((s) => force || !(s in symCache));
-    await Promise.all(need.map(async (s) => {
-      try { symCache[s] = await fetchJSON(`prices/${s}.json`); } catch (e) { loadError = e; }
+
+  async function loadPrices(symbols) {
+    loadError = null; loadNote = null;
+    const today = taipeiNow().date;
+    let recent = null;
+    try { recent = await fetchJSON("recent.json"); } catch (e) { loadNote = e.message; }
+    try { intraday = await fetchJSON("intraday.json"); } catch (e) { loadNote = loadNote || e.message; }
+    const cache = (priceCache.syms = priceCache.syms || {});
+    await Promise.all(symbols.map(async (s) => {
+      const c = cache[s];
+      // 今天下載過、而且拿得到 recent.json 補最新幾天，就不用重新下載完整股價
+      if (!(c && c.day === today && recent)) {
+        try {
+          const rec = await fetchJSON(`prices/${s}.json`);
+          if (rec) cache[s] = { day: today, rec }; else delete cache[s];
+        } catch (e) {
+          if (!c) { loadError = e; return; }
+          loadNote = e.message; // 先用上次存的資料
+        }
+      }
+      symCache[s] = cache[s] ? D.mergeRecent(cache[s].rec, recent && recent.p ? recent.p[s] : null, recent ? recent.from : null) : null;
     }));
-    try { intraday = await fetchJSON("intraday.json"); } catch (e) { /* 沒有盤中價就用收盤價 */ }
+    for (const s of Object.keys(cache)) if (!symbols.includes(s)) delete cache[s]; // 不再需要的就不存
+    savePriceCache();
     ui.loadedBucket = bucket();
   }
 
@@ -158,7 +195,7 @@
     const s = db.settings;
     const norm = E.normalizeTrades(db.trades, s);
     const syms = [...new Set(norm.trades.map((t) => t.symbol))].sort();
-    if (syms.length) await loadPrices(syms, forcePrices);
+    if (syms.length) await loadPrices(syms);
     const market = {};
     for (const sym of syms) { const rec = symCache[sym]; if (rec && Array.isArray(rec.d)) market[sym] = D.toEngineMarket(rec, sym, intraday); }
     const r = E.compute(norm.trades, db.dividends, market, s, names, taipeiNow().date);
@@ -223,6 +260,7 @@
   function allWarnings() {
     const w = [...result.problems, ...result.warnings];
     if (loadError) w.unshift(`股價資料讀取失敗（${loadError.message}），請檢查網路後重新整理網頁。`);
+    else if (loadNote) w.unshift(`暫時讀不到最新股價（${loadNote}），先顯示上次的資料，稍後會自動再試。`);
     return w;
   }
 

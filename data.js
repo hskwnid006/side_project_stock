@@ -53,5 +53,18 @@
     return { date: last, time: "", intraday: false };
   }
 
-  root.PnlData = { toEngineMarket, lastPriceInfo };
+  /* 把「瀏覽器裡存的完整股價」和 recent.json 的最近幾天合併。
+   * recent（r）裡有的日期以 r 為準；r 的視窗（from 以後）裡的除權息也以 r 為準。 */
+  function mergeRecent(base, r, from) {
+    if (!r) return base;
+    const rows = new Map();
+    base.d.forEach((d, i) => rows.set(d, base.c[i]));
+    r.d.forEach((d, i) => rows.set(d, r.c[i]));
+    const d = [...rows.keys()].sort();
+    const keepOld = (obj) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !from || k < from));
+    return { ...base, d, c: d.map((x) => rows.get(x)),
+      div: { ...keepOld(base.div), ...(r.div || {}) }, split: { ...keepOld(base.split), ...(r.split || {}) } };
+  }
+
+  root.PnlData = { toEngineMarket, lastPriceInfo, mergeRecent };
 })(typeof window !== "undefined" ? window : globalThis);
