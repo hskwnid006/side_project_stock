@@ -22,12 +22,15 @@
   python update_prices.py DATA --backfill 2025-01-01 # 第一次：從指定日期補到今天
   python update_prices.py DATA --events              # 只更新除權息（早上開盤前跑，盤中才知道今天除息）
   python update_prices.py DATA --intraday            # 盤中快照
+  python update_prices.py DATA --auto                # 給排程用：盤中（08:20–14:50）進入連續模式，其他時間抓收盤資料
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -324,19 +327,26 @@ def write_names(store: Store):
 
 
 # ---------------------------------------------------------------- 盤中
+def first_quote(text):
+    """「2220.0000_2215.0000_…」→ 2220.0（五檔報價的第一檔）。"""
+    return num(str(text or "").split("_")[0]) if text else None
+
+
+
 def intraday(store: Store):
     names = Store._read(store.root / "names.json", {})
     keys = [f"{m}_{code}.tw" for code, (_, m) in names.items() if m in ("tse", "otc")]
     prices, stamp = {}, ("", "")
-    for i in range(0, len(keys), 120):
+    for i in range(0, len(keys), 60):  # 一次 60 檔最快（120 檔一次要 4～5 秒）
         url = ("https://mis.twse.com.tw/stock/api/getStockInfo.jsp?json=1&delay=0&ex_ch="
-               + urllib.parse.quote("|".join(keys[i:i + 120]), safe="|_."))
+               + urllib.parse.quote("|".join(keys[i:i + 60]), safe="|_."))
         try:
             j = get_json(url, tries=2)
         except RuntimeError:
             continue
         for r in j.get("msgArray") or []:
-            px = num(r.get("z")) or num(r.get("pz"))
+            # z = 最近成交價；盤中常常是「-」（那一刻沒有成交），就改用最佳買價（買不到才用最佳賣價）
+            px = num(r.get("z")) or num(r.get("pz")) or first_quote(r.get("b")) or first_quote(r.get("a"))
             if px and r.get("d"):
                 prices[r["c"]] = px
                 stamp = max(stamp, (r["d"], r.get("t", "")))
@@ -349,6 +359,60 @@ def intraday(store: Store):
     Store._write(store.root / "intraday.json", out)
     log(f"盤中：{len(prices)} 檔，資料時間 {out['date']} {out['time']}")
     return True
+
+
+# ---------------------------------------------------------------- 上傳與盤中連續模式
+def publish(root: Path):
+    """把資料夾存回 data 分支，只留最新一個 commit（GitHub Actions 裡用；需要 GH_TOKEN、GITHUB_REPOSITORY）。"""
+    token, repo = os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repo:
+        log("沒有 GH_TOKEN，略過上傳")
+        return
+    ts = now_tw().strftime("%Y-%m-%d %H:%M")
+    bot = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"]
+    for cmd in (["rm", "-rf", ".git"], ["git", "init", "-q", "-b", "data"], ["git", "add", "-A"],
+                ["git", *bot, "commit", "-q", "-m", f"股價資料 {ts} 台灣時間"],
+                ["git", "push", "-q", "-f", f"https://x-access-token:{token}@github.com/{repo}.git", "data:data"]):
+        subprocess.run(cmd, cwd=root, check=True)
+    log(f"已上傳 {ts}")
+
+
+def session(store: Store):
+    """盤中連續模式：每 10 分鐘抓一次盤中價並上傳，直到今天的官方收盤資料存好（最晚 14:50）。
+
+    GitHub 的排程常常延遲很久、甚至漏跑，所以只要早上有任何一次排程成功啟動，就一路跑完整個盤中。
+    """
+    did_events = False
+    while True:
+        now = now_tw()
+        m, today = now.hour * 60 + now.minute, now.date()
+        if today.weekday() >= 5 or m >= 14 * 60 + 50:
+            log("已過盤中時間，結束連續模式")
+            return
+        try:
+            if not did_events:  # 先抓今天的除權息（盤中才知道今天除息）
+                update_events(store, today - timedelta(days=10), today + timedelta(days=1))
+                store.save()
+                write_names(store)
+                did_events = True
+                publish(store.root)
+            if m >= 9 * 60:
+                intraday(store)
+                if m >= 14 * 60:  # 14:00 以後試試看官方收盤資料出來了沒
+                    fill_days(store, today - timedelta(days=3), today)
+                    store.save()
+                    if today.isoformat() in store.state["trading"]:
+                        update_events(store, today - timedelta(days=45), today + timedelta(days=1))
+                        store.save()
+                        write_names(store)
+                        publish(store.root)
+                        log("今天的收盤資料已存好，結束連續模式")
+                        return
+                publish(store.root)
+        except Exception as e:  # noqa: BLE001 - 這一輪失敗就等下一輪
+            log(f"這一輪失敗：{e}")
+        now = now_tw()
+        time.sleep(max((10 - now.minute % 10) * 60 - now.second + 5, 30))  # 等到下一個 10 分鐘整點
 
 
 def main():
@@ -367,16 +431,12 @@ def main():
     if a.auto:
         m = now.hour * 60 + now.minute
         weekday = today.weekday() < 5
-        if weekday and 8 * 60 + 20 <= m < 9 * 60:
-            a.events = True
-        elif weekday and 9 * 60 <= m < 14 * 60 + 40:
-            intraday(store)
-            if m < 14 * 60:
-                return
-            a.daily = True  # 14:00 以後順便試試看官方收盤資料出來了沒
-        else:
-            a.daily = True
-        log("自動模式：", "除權息" if a.events else "收盤資料")
+        if weekday and 8 * 60 + 20 <= m < 14 * 60 + 50:
+            log("自動模式：盤中連續模式")
+            session(store)
+            return
+        a.daily = True
+        log("自動模式：收盤資料")
     if a.intraday:
         ok = intraday(store)
         sys.exit(0 if ok else 1)
