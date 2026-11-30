@@ -28,6 +28,7 @@
 | `tools/update_prices.py` | 抓官方股價（GitHub Actions 執行） |
 | `tools/bump_version.py` | 更新版本號（每次改網站、上傳前執行）；網站發現新版會自動重新載入 |
 | `version.json` | 目前的版本號 |
+| `manifest.webmanifest`、`icons/` | 加入手機主畫面用的名稱、圖示（像 App 一樣全螢幕開啟） |
 | `.github/workflows/prices.yml` | 抓股價的排程 |
 
 `data` 分支的內容（自動產生，不要手動改）：

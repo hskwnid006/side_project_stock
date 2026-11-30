@@ -141,3 +141,106 @@ table.divs input { width: 100%; padding: .3rem .4rem; font-size: .88rem; }
   .qa1, .qa2 { grid-template-columns: 1fr 1fr; }
   .set-grid, .set-grid.two { grid-template-columns: 1fr; }
 }
+
+/* ---------------------------------------------------------------- 手機版（iPhone 等，寬度 760px 以下） */
+.only-m, .sync-line { display: none; }
+.tabs button svg { display: none; }
+.hc-sub { color: var(--muted); font-size: .8rem; font-weight: 400; }
+.tag { font-size: .72rem; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 .3rem; font-weight: 400; }
+
+@media (max-width: 760px) {
+  .only-m { display: block; }
+  .only-d, .hide-m { display: none !important; }
+  html, body { -webkit-text-size-adjust: 100%; }
+  .wrap { padding: max(.8rem, env(safe-area-inset-top)) max(.9rem, env(safe-area-inset-right)) calc(5.2rem + env(safe-area-inset-bottom)) max(.9rem, env(safe-area-inset-left)); }
+  h1 { font-size: 1.55rem; margin: .1rem 0 .4rem; }
+  h3 { font-size: 1.2rem; margin: 1.3rem 0 .6rem; }
+  /* 點輸入框時 iPhone 不會自動放大（字要 16px 以上） */
+  input, select, textarea { font-size: 16px; min-height: 44px; }
+  input[type="radio"], input[type="checkbox"] { min-height: 0; width: 20px; height: 20px; }
+  .btn { min-height: 44px; padding: .55rem 1rem; font-size: .95rem; }
+  .icon-btn { padding: .6rem; }
+  .icon-btn svg.ic { width: 1.3em; height: 1.3em; }
+  .caption { font-size: .82rem; }
+
+  /* 底部分頁列：跟 App 一樣，大拇指點得到，避開底部的橫條 */
+  .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; gap: 0;
+    display: grid; grid-template-columns: repeat(6, 1fr); background: rgba(253, 252, 250, .97);
+    box-shadow: inset 0 1px 0 var(--line); padding: .3rem .2rem calc(.3rem + env(safe-area-inset-bottom)); overflow: visible; }
+  .tabs button { display: flex; flex-direction: column; align-items: center; gap: .15rem; padding: .35rem 0; border-bottom: none;
+    font-size: .68rem; font-weight: 500; min-height: 48px; justify-content: center; }
+  .tabs button svg { display: block; width: 1.45rem; height: 1.45rem; stroke-width: 1.7; }
+  .tabs button.on { color: var(--ink); font-weight: 700; }
+  .tabs button.on svg { stroke-width: 2.2; }
+  .tabs .sync-status { display: none; }
+  .sync-line:not(:empty) { display: block; text-align: right; color: var(--muted); font-size: .75rem; margin: -.2rem 0 .5rem; }
+
+  /* 總覽 */
+  .price-bar { font-size: .82rem; }
+  .hero { padding: .8rem 0 .7rem; }
+  .ranges { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+  .ranges button { padding: .5rem 0; min-height: 40px; }
+  .chart-head { display: block; }
+
+  /* 持股明細：一檔一張卡片 */
+  .hcards { display: grid; gap: .7rem; }
+  .hcard { border: 1px solid var(--line); border-radius: 4px; padding: .8rem .9rem; background: #fff; }
+  .hc-top { display: flex; justify-content: space-between; gap: .8rem; align-items: flex-start; padding-bottom: .6rem; border-bottom: 1px solid var(--line); }
+  .hc-name { font-weight: 700; font-size: 1.02rem; }
+  .hc-pnl { text-align: right; font-weight: 700; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+  .hc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .55rem 1rem; padding-top: .6rem; }
+  .hc-grid span { display: block; color: var(--muted); font-size: .75rem; }
+  .hc-grid b { font-weight: 500; font-size: .95rem; }
+  .hc-grid small { font-size: .78rem; }
+  .clist { border-top: 1px solid var(--line); }
+  .crow { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .65rem .1rem; border-bottom: 1px solid var(--line); font-size: .92rem; }
+
+  /* 每日損益：點那一天，明細直接在下面展開 */
+  table.days th, table.days td { padding: .6rem .5rem; font-size: .88rem; }
+  tr.detail-row > td { padding: 0 !important; background: var(--wash); text-align: left; }
+  table.ddm { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  table.ddm td { padding: .5rem .55rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  table.ddm td.l { text-align: left; white-space: normal; }
+  table.ddm tr.total td { font-weight: 700; border-bottom: none; }
+  .daily-search input { min-width: 11rem; }
+
+  /* 新增交易 */
+  .form-grid > * { min-width: 0; }
+  .form-grid input, .form-grid select { width: 100%; }
+  .qa1, .qa2 { grid-template-columns: 1fr 1fr; gap: .7rem .8rem; }
+  .qa2 label:last-child { grid-column: 1 / -1; }
+  #qa-add { width: 100%; justify-content: center; }
+  .radio { height: 44px; gap: 1.4rem; }
+
+  /* 交易紀錄：一筆一列的精簡清單 */
+  .tfilter { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: .3rem 0 .6rem; }
+  .tfilter .count { margin-left: auto; color: var(--muted); font-size: .82rem; }
+  .tfilter .count b { color: var(--ink); }
+  .tfilter .th-filter > button { font-size: .95rem; min-height: 40px; border: 1px solid var(--line); border-radius: 4px; padding: 0 .7rem; }
+  .popover { left: 0; transform: none; min-width: 14rem; max-height: 60vh; }
+  .popover label { padding: .45rem 0; font-size: .95rem; }
+  .pager-m { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin: .6rem 0; font-size: .9rem; }
+  .tlist { border-top: 1px solid var(--line); }
+  .tcard { display: flex; justify-content: space-between; gap: .5rem; padding: .7rem .1rem; border-bottom: 1px solid var(--line); }
+  .tc-l1 { display: flex; gap: .45rem; align-items: baseline; flex-wrap: wrap; }
+  .tc-l1 .side { font-weight: 700; }
+  .tc-l2 { font-size: .86rem; margin: .15rem 0; }
+  .tc-act { display: flex; align-items: center; }
+  .tcard.edit { display: block; background: var(--sel); padding: .8rem; border-radius: 4px; }
+  .qa-m { grid-template-columns: 1fr 1fr; gap: .6rem .7rem; }
+  .qa-m input, .qa-m select { width: 100%; }
+  .ro { min-height: 44px; display: flex; align-items: center; }
+  .row-btns { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  .row-btns .btn { justify-content: center; }
+
+  /* 股利：手動輸入的表格改成一列一張小卡 */
+  table.divs, table.divs tbody { display: block; }
+  table.divs thead { display: none; }
+  table.divs tr { display: grid; grid-template-columns: 1fr 1fr auto; gap: .5rem; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+  table.divs td { border: none; padding: 0; }
+  table.divs td:nth-child(4) { grid-column: 1 / 3; }
+  table.divs td[colspan] { grid-column: 1 / -1; }
+
+  /* 設定 */
+  .set-grid input { width: 100%; }
+}

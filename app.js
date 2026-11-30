@@ -63,6 +63,12 @@
     download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
     upload: '<path d="M12 21V9"/><path d="m7 14 5-5 5 5"/><path d="M5 3h14"/>',
     save: '<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h8V3"/><path d="M8 21v-7h8v7"/>',
+    chart: '<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>',
+    briefcase: '<rect x="3" y="7" width="18" height="13" rx="1"/><path d="M8 7V4h8v3"/><path d="M3 13h18"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="1"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+    coins: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
   };
   const icon = (n) => `<svg class="ic" viewBox="0 0 24 24">${IC[n]}</svg>`;
 
@@ -101,6 +107,11 @@
     qaMsg: null, qaConfirm: null, edConfirm: null, editMsg: null, editDone: null,
     divDraft: null, divMsg: null, setDraft: null, setMsg: null, backupMsg: null, loadedBucket: "",
   };
+
+  // 手機版：螢幕寬度 760px 以下換成手機排版（底部分頁、卡片、精簡清單）
+  const MQ = window.matchMedia("(max-width: 760px)");
+  const isMobile = () => MQ.matches;
+  MQ.addEventListener("change", () => render());
 
   // ------------------------------------------------------------ 股價資料
   let names = {};
@@ -163,13 +174,19 @@
   }
 
   // ------------------------------------------------------------ 畫面骨架
-  const TABS = [["overview", "總覽"], ["hold", "持股明細"], ["daily", "每日損益"], ["trades", "交易紀錄"], ["divs", "股利"], ["settings", "設定"]];
+  const TABS = [["overview", "總覽", "chart"], ["hold", "持股明細", "briefcase"], ["daily", "每日損益", "calendar"],
+    ["trades", "交易紀錄", "list"], ["divs", "股利", "coins"], ["settings", "設定", "gear"]];
 
   function render() {
     const top = $("#topbar");
-    top.innerHTML = syncBar() + backupBar() + `<nav class="tabs">${TABS.map(([k, t]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${t}</button>`).join("")}<span id="sync-status" class="sync-status">${esc(syncStatusText())}</span></nav>`;
+    top.innerHTML = `<div class="sync-line sync-status">${esc(syncStatusText())}</div>` + syncBar() + backupBar() +
+      `<nav class="tabs">${TABS.map(([k, t, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${icon(ic)}<span>${t}</span></button>`).join("")}<span id="sync-status" class="sync-status">${esc(syncStatusText())}</span></nav>`;
     bindSync(top);
-    $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => { ui.tab = b.dataset.tab; ui.openFilter = null; render(); }));
+    $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => {
+      const changed = ui.tab !== b.dataset.tab;
+      ui.tab = b.dataset.tab; ui.openFilter = null; render();
+      if (changed && isMobile()) window.scrollTo(0, 0); // 手機換分頁時回到最上面
+    }));
     const bb = $("#bb-download", top);
     if (bb) bb.addEventListener("click", downloadBackup);
     const view = $("#view");
@@ -210,7 +227,7 @@
   }
 
   function peakLabels(dates, vals, sign) {
-    const n = vals.length, gap = 10;
+    const n = vals.length, gap = isMobile() ? 30 : 10; // 手機畫面窄，標籤間隔拉大
     if (!n) return null;
     const local = [];
     for (let i = 0; i < n; i++) {
@@ -246,6 +263,16 @@
   const axis = (extra = {}) => ({ gridcolor: C.line, linecolor: C.line, zerolinecolor: C.line, ...extra });
   const xAxis = (extra = {}) => axis({ type: "date", rangebreaks: [{ bounds: ["sat", "mon"] }], dtick: "M1", tickformat: "%Y/%m", ...extra });
   const PLOT_CFG = { displayModeBar: false, responsive: true };
+  // 手機：圖表不能拖曳、放大，手指滑動就是捲動頁面；點一下可以看數字
+  const plotCfg = () => (isMobile() ? { ...PLOT_CFG, scrollZoom: false, doubleClick: false } : PLOT_CFG);
+  function mobileLayout(layout, heightM) {
+    if (!isMobile()) return layout;
+    const out = { ...layout, height: heightM, dragmode: false, margin: { t: 36, b: 24, l: 52, r: 10 },
+      legend: { ...(layout.legend || {}), y: 1.14, font: { size: 11 } } };
+    for (const k of ["xaxis", "yaxis", "yaxis2"]) if (layout[k]) out[k] = { ...layout[k], fixedrange: true };
+    if (out.xaxis) { delete out.xaxis.dtick; out.xaxis.nticks = 5; } // 手機上月份刻度太密，改成自動、最多約 5 個
+    return out;
+  }
 
   function renderOverview(el) {
     const daily = result.daily;
@@ -298,7 +325,7 @@
       { type: "scatter", x: xs, y: view.map((d) => d["持股成本"]), name: "持股成本", line: { color: C.muted, width: 1, dash: "dot" },
         hovertemplate: "持股成本 %{y:,.0f}<extra></extra>" },
       ...peakTrace(xs, mv, C.ink, false),
-    ], { ...baseLayout(380), xaxis: xAxis(), yaxis: axis({ tickformat: ",.0f", range: [0, Math.max(...mv) * 1.12] }) }, PLOT_CFG);
+    ], mobileLayout({ ...baseLayout(380), xaxis: xAxis(), yaxis: axis({ tickformat: ",.0f", range: [0, Math.max(...mv) * 1.12] }) }, 320), plotCfg());
 
     const tot = view.map((d) => d["總損益"]), unr = view.map((d) => d["未實現損益"]), dp = view.map((d) => d["當日損益"]);
     const all = [...tot, ...unr];
@@ -319,9 +346,9 @@
       ...peakTrace(xs, tot, C.ink, true, { xaxis: "x", yaxis: "y" }),
       { type: "bar", x: xs, y: dp, name: "當日損益", marker: { color: dp.map((v) => colorOf(v)) }, xaxis: "x", yaxis: "y2",
         hovertemplate: "%{x|%Y-%m-%d}<br>當日 %{y:+,.0f}<extra></extra>" },
-    ], { ...baseLayout(560), legend: { orientation: "h", y: 1.05 }, xaxis: xAxis({ anchor: "y2" }), yaxis: y1,
+    ], mobileLayout({ ...baseLayout(560), legend: { orientation: "h", y: 1.05 }, xaxis: xAxis({ anchor: "y2" }), yaxis: y1,
       yaxis2: axis({ domain: [0, 0.28], tickformat: ",.0f" }),
-      shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 0, y1: 0, line: { color: C.muted, width: 1 } }] }, PLOT_CFG);
+      shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 0, y1: 0, line: { color: C.muted, width: 1 } }] }, 470), plotCfg());
   }
 
   // ------------------------------------------------------------ 持股明細
@@ -337,7 +364,20 @@
     });
     const closed = rows.filter((h) => h["持股"] === 0);
     const n = (v, d) => (isNum(v) ? fmt(v, d) : "-");
-    el.innerHTML = `<h3>目前持股</h3><div class="tscroll"><table class="grid num"><thead><tr>
+    const cards = `<div class="only-m hcards">${cur.map((h) => `<div class="hcard">
+        <div class="hc-top"><div><div class="hc-name">${esc(h["名稱"] || h["代號"])}</div><div class="hc-sub">${esc(h["代號"])}・${fmt(h["持股"])} 股</div></div>
+          <div class="hc-pnl"><div class="${cls(h.pnl)}">${signed(h.pnl)}</div><div class="hc-sub ${cls(h.pct, 2)}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</div></div></div>
+        <div class="hc-grid num">
+          <div><span>市值</span><b>${fmt(h["市值"])}</b></div>
+          <div><span>今日損益</span><b class="${cls(h["今日損益"])}">${signed(h["今日損益"])}</b></div>
+          <div><span>收盤價</span><b>${n(h["收盤價"], 2)} <small class="${cls(h["今日漲跌"], 2)}">${isNum(h["今日漲跌"]) ? signed(h["今日漲跌"], 2) : ""}</small></b></div>
+          <div><span>平均成本</span><b>${n(h["平均成本"], 2)}</b></div>
+          <div><span>已實現（含股利）</span><b class="${cls(h["已實現損益(含股利)"])}">${signed(h["已實現損益(含股利)"])}</b></div>
+          <div><span>預估賣出成本</span><b>${fmt(h.sell)}</b></div>
+        </div></div>`).join("")}</div>`;
+    const closedM = `<div class="only-m clist">${closed.map((h) => `<div class="crow"><div><b>${esc(h["名稱"] || h["代號"])}</b> <span class="hc-sub">${esc(h["代號"])}</span>
+        ${h["累計股利"] ? `<div class="hc-sub">累計股利 ${fmt(h["累計股利"])}</div>` : ""}</div><div class="num">${cell(h["已實現損益(含股利)"])}</div></div>`).join("")}</div>`;
+    el.innerHTML = `<h3>目前持股</h3>${cards}<div class="tscroll only-d"><table class="grid num"><thead><tr>
       <th class="l">代號</th><th class="l">名稱</th><th>持股</th><th>平均成本</th><th>收盤價</th><th>今日漲跌</th><th>今日損益</th>
       <th>市值</th><th>預估賣出成本</th><th>損益（扣賣出成本）</th><th>報酬率%</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
       ${cur.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${fmt(h["持股"])}</td>
@@ -345,8 +385,8 @@
         <td>${cell(h["今日損益"])}</td><td>${fmt(h["市值"])}</td><td>${fmt(h.sell)}</td><td>${cell(h.pnl)}</td>
         <td>${isNum(h.pct) ? cell(h.pct, 2) : "-"}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
       </tbody></table></div>
-      <p class="caption">「損益（扣賣出成本）」「報酬率%」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>
-      ${closed.length ? `<h3>已出清</h3><div class="tscroll"><table class="grid num" style="width:auto;min-width:50%"><thead><tr>
+      <p class="caption"><span class="only-m">右上角的損益、報酬率已扣除預估賣出成本。</span><span class="only-d">「損益（扣賣出成本）」「報酬率%」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</span></p>
+      ${closed.length ? `<h3>已出清</h3>${closedM}<div class="tscroll only-d"><table class="grid num" style="width:auto;min-width:50%"><thead><tr>
         <th class="l">代號</th><th class="l">名稱</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
         ${closed.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
         </tbody></table></div>` : ""}`;
@@ -376,11 +416,13 @@
     } else {
       const k = Math.min(ui.dailyRows, dd.length);
       shown = dd.slice(0, k);
-      foot = `<p class="caption">最近 ${k} 個交易日（共 ${dd.length} 個）。點任一列，右邊顯示當天各股損益。當日漲跌% = 當日損益 ÷ 前一個交易日的市值。</p>
+      foot = `<p class="caption">最近 ${k} 個交易日（共 ${dd.length} 個）。點任一列，${isMobile() ? "下方展開" : "右邊顯示"}當天各股損益。當日漲跌% = 當日損益 ÷ 前一個交易日的市值。</p>
         ${k < dd.length ? '<button class="btn" id="more">再顯示 20 天</button>' : ""}`;
     }
     let sel = ui.dailySel;
     if (!shown.some((r) => r.date === sel)) sel = shown.length ? shown[0].date : null;
+    const mobile = isMobile();
+    const open = mobile ? (ui.dailyClosed ? null : sel) : sel;
 
     el.innerHTML = `<h3>每日損益</h3><div class="daily-layout"><div>
       <div class="daily-search"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick)}"></label>
@@ -389,24 +431,37 @@
       <table class="grid days num"><thead><tr><th>日期</th><th>當日損益</th><th>當日漲跌%</th></tr></thead><tbody>
       ${shown.map((r) => `<tr class="pick ${r.date === sel ? "on" : ""}" data-day="${r.date}"><td>${dayLabel(r.date)}</td>
         <td>${r.pnl === null ? '<span class="zero">-</span>' : cell(r.pnl)}</td>
-        <td>${r.pct === null ? '<span class="zero">-</span>' : `<span class="${cls(r.pct, 2)}">${signed(r.pct, 2)}%</span>`}</td></tr>`).join("")}
-      </tbody></table>${foot}</div><div id="ddetail"></div></div>`;
+        <td>${r.pct === null ? '<span class="zero">-</span>' : `<span class="${cls(r.pct, 2)}">${signed(r.pct, 2)}%</span>`}</td></tr>
+        ${mobile && r.date === open ? '<tr class="detail-row"><td colspan="3" id="ddetail-m"></td></tr>' : ""}`).join("")}
+      </tbody></table>${foot}</div>${mobile ? "" : '<div id="ddetail"></div>'}</div>`;
     $("#dpick", el).addEventListener("change", (e) => { ui.dailyPick = e.target.value; ui.dailySel = null; render(); });
     $("#dclear", el).addEventListener("click", () => { ui.dailyPick = ""; render(); });
     const more = $("#more", el);
     if (more) more.addEventListener("click", () => { ui.dailyRows += 20; render(); });
-    $$("tr[data-day]", el).forEach((tr) => tr.addEventListener("click", () => { ui.dailySel = tr.dataset.day; render(); }));
-    if (sel) renderDayDetail($("#ddetail", el), sel);
+    $$("tr[data-day]", el).forEach((tr) => tr.addEventListener("click", () => {
+      // 手機：再點一次已展開的那一天就收起來
+      ui.dailyClosed = mobile && tr.dataset.day === open;
+      ui.dailySel = tr.dataset.day; render();
+    }));
+    if (mobile) { if (open) renderDayDetail($("#ddetail-m", el), open, true); }
+    else if (sel) renderDayDetail($("#ddetail", el), sel);
   }
 
-  function renderDayDetail(el, day) {
-    let h = `<h4>${dayLabel(day)} 各股損益</h4>`;
+  function renderDayDetail(el, day, compact) {
+    let h = compact ? "" : `<h4>${dayLabel(day)} 各股損益</h4>`;
     if (day === result.daily[0].date) { el.innerHTML = h + '<p class="caption">這天是期初持股的起點，沒有前一天可以比較，所以沒有當日損益。</p>'; return; }
     const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
       .sort((a, b) => b.day_pnl - a.day_pnl);
     if (!det.length) { el.innerHTML = h + '<p class="caption">沒有明細資料。</p>'; return; }
     const kn = knownNames();
     const total = det.reduce((a, x) => a + x.day_pnl, 0);
+    if (compact) { // 手機：名稱下面小字顯示收盤價，欄位只留漲跌和當日損益
+      el.innerHTML = `<table class="ddm num"><tbody>${det.map((x) => `<tr><td class="l"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}
+          <div class="hc-sub">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}</div></td>
+        <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td></tr>`).join("")}
+        <tr class="total"><td class="l">合計</td><td></td><td>${cell(total)}</td></tr></tbody></table>`;
+      return;
+    }
     el.innerHTML = h + `<table class="grid num"><thead><tr><th class="l">名稱</th><th>收盤價</th><th>漲跌</th><th>當日損益</th><th class="l">備註</th></tr></thead><tbody>
       ${det.map((x) => `<tr><td class="l">${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</td><td>${isNum(x.close) ? fmt(x.close, 2) : "-"}</td>
         <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td><td class="l">${x.sold ? "賣出" : ""}</td></tr>`).join("")}
@@ -477,7 +532,7 @@
     el.innerHTML = `<h3>新增交易</h3><div class="quickadd">
       <div class="form-grid qa1">
         <label class="f">日期<input type="date" id="qa-date" value="${esc(q.date)}"></label>
-        <label class="f">代號<input id="qa-symbol" list="recent-list" autocomplete="off" placeholder="輸入代號，或點選最近搜尋" value="${esc(q.symbol)}">
+        <label class="f">代號<input id="qa-symbol" list="recent-list" autocomplete="off" placeholder="${isMobile() ? "例如 2330" : "輸入代號，或點選最近搜尋"}" value="${esc(q.symbol)}">
           <datalist id="recent-list">${recentOpts}</datalist></label>
         <label class="f">名稱<input id="qa-name" readonly tabindex="-1" value="${esc(nameDisplay)}"></label>
         <div class="f"><span style="font-size:.88rem">買賣</span><div class="radio">
@@ -524,7 +579,8 @@
     if (ui.editMsg) h += msgBox(ui.editMsg);
     if (ui.editDone) h += msgBox(["ok", ui.editDone]);
     ui.editMsg = null; ui.editDone = null;
-    h += '<p class="caption">按鉛筆修改該列，改完按勾勾儲存、叉叉取消。手續費、交易稅留空會自動計算。</p>';
+    h += isMobile() ? '<p class="caption">按鉛筆修改、垃圾桶刪除。手續費、交易稅留空會自動計算。</p>'
+      : '<p class="caption">按鉛筆修改該列，改完按勾勾儲存、叉叉取消。手續費、交易稅留空會自動計算。</p>';
 
     const symOf = (r) => String(r["代號"]).trim().toUpperCase();
     const nameOf = (r) => (E.isBlank(r["名稱"]) ? names[symOf(r)] || "" : String(r["名稱"]));
@@ -555,6 +611,37 @@
     const nameOpts = [...new Set(valid.map(({ r }) => nameOf(r)).filter((n) => n))].sort();
     const editing = ui.editing;
     const page = shown.slice((ui.pgNo - 1) * pageSize, ui.pgNo * pageSize);
+    if (isMobile()) {
+      const pagerM = `<div class="pager-m"><button class="btn" data-step="-1" ${ui.pgNo <= 1 ? "disabled" : ""}>${icon("left")}上一頁</button>
+        <span>第 ${ui.pgNo} / ${nPages} 頁</span><button class="btn" data-step="1" ${ui.pgNo >= nPages ? "disabled" : ""}>下一頁${icon("right")}</button></div>`;
+      h += `<div class="tfilter">${filterHead("sym", "代號", symOpts, ui.fSym)}${filterHead("name", "名稱", nameOpts, ui.fName)}
+        <span class="count">${totalTxt}</span></div>` + pagerM + '<div class="tlist">';
+      for (const { r, i } of page) {
+        const v = rowValues(r);
+        if (i === editing) {
+          const nm = lookupName(v.symbol);
+          h += `<div class="tcard edit"><div class="form-grid qa-m">
+            <label class="f">日期<input type="date" id="ed-date" value="${esc(E.normDate(r["日期"]) || "")}"></label>
+            <label class="f">買賣<select id="ed-side"><option ${v.isSell ? "" : "selected"}>買</option><option ${v.isSell ? "selected" : ""}>賣</option></select></label>
+            <label class="f">代號<input id="ed-symbol" value="${esc(v.symbol)}"></label>
+            <div class="f">名稱<div class="ro" id="ed-name">${esc(nm || (v.symbol ? "查無此代號" : ""))}</div></div>
+            <label class="f">價格<input type="number" inputmode="decimal" id="ed-price" min="0" step="0.01" value="${v.price}"></label>
+            <label class="f">股數<input type="number" inputmode="numeric" id="ed-shares" min="1" step="1" value="${Math.max(v.shares, 1)}"></label>
+            <label class="f">手續費<input type="number" inputmode="numeric" id="ed-fee" min="0" step="1" placeholder="自動" value="${E.isBlank(r["手續費"]) ? "" : Math.trunc(E.toNumber(r["手續費"]))}"></label>
+            <label class="f">交易稅<input type="number" inputmode="numeric" id="ed-tax" min="0" step="1" placeholder="自動" value="${E.isBlank(r["交易稅"]) ? "" : Math.trunc(E.toNumber(r["交易稅"]))}"></label>
+            </div><div class="hc-sub" style="margin:.5rem 0">成交金額 <span id="ed-amount">${fmt(v.price * Math.max(v.shares, 1))}</span></div>
+            <div class="row-btns"><button class="btn primary" id="ed-save">${icon("check")}儲存</button><button class="btn" id="ed-cancel">${icon("x")}取消</button></div></div>`;
+          continue;
+        }
+        h += `<div class="tcard"><div class="tc-main">
+            <div class="tc-l1"><span class="side" style="color:${v.isSell ? C.down : C.up}">${esc(r["買賣"])}</span><b>${esc(nameOf(r) || v.symbol)}</b><span class="hc-sub">${esc(v.symbol)}</span></div>
+            <div class="tc-l2 num">${esc(r["日期"])}　${fmt(v.price, 2)} × ${fmt(v.shares)} 股 = ${fmt(v.amount)}</div>
+            <div class="hc-sub num">手續費 ${fmt(v.fee)}${v.isSell ? `・交易稅 ${fmt(v.tax)}` : ""}</div></div>
+          <div class="tc-act"><button class="icon-btn" data-edit="${i}" title="編輯這筆" ${editing !== null ? "disabled" : ""}>${icon("edit")}</button>
+            <button class="icon-btn" data-del="${i}" title="刪除這筆" ${editing !== null ? "disabled" : ""}>${icon("trash")}</button></div></div>`;
+      }
+      h += "</div>" + pagerM;
+    } else {
     h += pager("top") + `<div class="tscroll"><table class="grid trades num"><thead><tr><th>日期</th>
       <th>${filterHead("sym", "代號", symOpts, ui.fSym)}</th><th>${filterHead("name", "名稱", nameOpts, ui.fName)}</th>
       <th>買賣</th><th>價格</th><th>股數</th><th>成交金額</th><th>手續費</th><th>交易稅</th><th>刪除</th><th>編輯</th></tr></thead><tbody>`;
@@ -581,6 +668,7 @@
         <td class="c"><button class="icon-btn" data-edit="${i}" title="編輯這筆" ${editing !== null ? "disabled" : ""}>${icon("edit")}</button></td></tr>`;
     }
     h += "</tbody></table></div>" + pager("bottom");
+    }
     el.innerHTML = h;
     bindUndo(el);
 
@@ -673,9 +761,9 @@
       <div style="display:flex;gap:.6rem;margin:.8rem 0"><button class="btn" id="dv-add">${icon("plus")}新增一列</button>
         <button class="btn primary" id="dv-save">${icon("save")}儲存股利紀錄</button></div>${msgBox(ui.divMsg)}
       ${result.divLog.length ? `<h3>已計入的股利</h3><div class="tscroll"><table class="grid num" style="max-width:820px"><thead><tr>
-        <th>日期</th><th>代號</th><th>每股</th><th>持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
-        ${result.divLog.slice().reverse().map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td>${x["每股"] === null ? "-" : x["每股"]}</td>
-          <td>${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
+        <th>日期</th><th>代號</th><th class="hide-m">每股</th><th class="hide-m">持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
+        ${result.divLog.slice().reverse().map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td class="hide-m">${x["每股"] === null ? "-" : x["每股"]}</td>
+          <td class="hide-m">${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
         </tbody></table></div>` : ""}`;
     ui.divMsg = null;
     $$("[data-dv]", el).forEach((inp) => inp.addEventListener("input", () => { rows[Number(inp.dataset.dv)][inp.dataset.k] = inp.value; }));
@@ -1025,7 +1113,7 @@
     if (sync.dirty) return "有修改還沒上傳到雲端";
     return `已同步到雲端${tm ? `（${tm}）` : ""}`;
   }
-  function renderSyncStatus() { const el = $("#sync-status"); if (el) el.textContent = syncStatusText(); }
+  function renderSyncStatus() { $$(".sync-status").forEach((el) => { el.textContent = syncStatusText(); }); }
 
   function syncBar() {
     if (SYNC.state === "conflict" && SYNC.conflict) {
