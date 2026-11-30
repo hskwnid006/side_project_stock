@@ -1187,9 +1187,9 @@
   // ------------------------------------------------------------ 新版本自動更新
   // 每次上傳新版都會改 version.json；網站開著時定期檢查，發現有新版就更新暫存檔並重新載入，不用等瀏覽器的 10 分鐘暫存。
   const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "dev";
-  { // 右上角顯示版本：20261129-004416 → 202611290044
+  { // 右上角顯示版本，例如 20261130_P0
     const el = document.getElementById("app-ver");
-    if (el) el.textContent = APP_VERSION === "dev" ? "" : APP_VERSION.replace("-", "").slice(0, 12);
+    if (el) el.textContent = APP_VERSION === "dev" ? "" : APP_VERSION;
   }
   async function checkNewVersion() {
     if (APP_VERSION === "dev") return;
