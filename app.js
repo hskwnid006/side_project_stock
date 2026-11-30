@@ -432,7 +432,7 @@
       ${shown.map((r) => `<tr class="pick ${r.date === sel ? "on" : ""}" data-day="${r.date}"><td>${dayLabel(r.date)}</td>
         <td>${r.pnl === null ? '<span class="zero">-</span>' : cell(r.pnl)}</td>
         <td>${r.pct === null ? '<span class="zero">-</span>' : `<span class="${cls(r.pct, 2)}">${signed(r.pct, 2)}%</span>`}</td></tr>
-        ${mobile && r.date === open ? '<tr class="detail-row"><td colspan="3" id="ddetail-m"></td></tr>' : ""}`).join("")}
+        ${mobile && r.date === open ? dayDetailRowsMobile(r.date) : ""}`).join("")}
       </tbody></table>${foot}</div>${mobile ? "" : '<div id="ddetail"></div>'}</div>`;
     $("#dpick", el).addEventListener("change", (e) => { ui.dailyPick = e.target.value; ui.dailySel = null; render(); });
     $("#dclear", el).addEventListener("click", () => { ui.dailyPick = ""; render(); });
@@ -443,8 +443,26 @@
       ui.dailyClosed = mobile && tr.dataset.day === open;
       ui.dailySel = tr.dataset.day; render();
     }));
-    if (mobile) { if (open) renderDayDetail($("#ddetail-m", el), open, true); }
-    else if (sel) renderDayDetail($("#ddetail", el), sel);
+    if (!mobile && sel) renderDayDetail($("#ddetail", el), sel);
+  }
+
+  // 手機：當天各股明細直接接在那一天下面，用同一個表格的欄位（線才會對齊）：
+  // 名稱（下面小字是收盤價）｜當日損益｜當日漲跌%（下面小字是漲跌幾元）
+  function dayDetailRowsMobile(day) {
+    if (day === result.daily[0].date) return '<tr class="sub"><td colspan="3" class="l">這天是期初持股的起點，沒有前一天可以比較。</td></tr>';
+    const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
+      .sort((a, b) => b.day_pnl - a.day_pnl);
+    if (!det.length) return '<tr class="sub"><td colspan="3" class="l">沒有明細資料。</td></tr>';
+    const kn = knownNames();
+    const total = det.reduce((a, x) => a + x.day_pnl, 0);
+    return det.map((x) => {
+      const prev = isNum(x.close) && isNum(x.close_chg) ? x.close - x.close_chg : NaN;
+      const pct = prev > 0 ? x.close_chg / prev * 100 : NaN;
+      return `<tr class="sub"><td class="l"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}
+        <div class="hc-sub">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}</div></td>
+        <td>${cell(x.day_pnl)}</td>
+        <td>${isNum(pct) ? `<span class="${cls(pct, 2)}">${signed(pct, 2)}%</span>` : "-"}<div class="hc-sub">${isNum(x.close_chg) ? signed(x.close_chg, 2) : ""}</div></td></tr>`;
+    }).join("") + `<tr class="sub total"><td class="l">合計</td><td>${cell(total)}</td><td></td></tr>`;
   }
 
   function renderDayDetail(el, day, compact) {

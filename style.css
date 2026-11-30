@@ -197,7 +197,10 @@ table.divs input { width: 100%; padding: .3rem .4rem; font-size: .88rem; }
 
   /* 每日損益：點那一天，明細直接在下面展開 */
   table.days th, table.days td { padding: .6rem .5rem; font-size: .88rem; }
-  tr.detail-row > td { padding: 0 !important; background: var(--wash); text-align: left; }
+  table.days tr.sub td { background: var(--wash); font-size: .84rem; padding: .5rem .5rem; vertical-align: middle; }
+  table.days tr.sub td:first-child { padding-left: 1.1rem; }
+  table.days tr.sub.total td { font-weight: 700; }
+  table.days tr.sub td .hc-sub { font-size: .74rem; }
   table.ddm { width: 100%; border-collapse: collapse; font-size: .85rem; }
   table.ddm td { padding: .5rem .55rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
   table.ddm td.l { text-align: left; white-space: normal; }
