@@ -664,8 +664,6 @@
     if (ui.editMsg) h += msgBox(ui.editMsg);
     if (ui.editDone) h += msgBox(["ok", ui.editDone]);
     ui.editMsg = null; ui.editDone = null;
-    h += isMobile() ? '<p class="caption">按鉛筆修改、垃圾桶刪除。手續費、交易稅留空會自動計算。</p>'
-      : '<p class="caption">按鉛筆修改該列，改完按勾勾儲存、叉叉取消。手續費、交易稅留空會自動計算。</p>';
 
     const symOf = (r) => String(r["代號"]).trim().toUpperCase();
     const nameOf = (r) => (E.isBlank(r["名稱"]) ? names[symOf(r)] || "" : String(r["名稱"]));
