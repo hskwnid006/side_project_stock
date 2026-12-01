@@ -831,9 +831,7 @@
   function renderDivs(el) {
     if (!ui.divDraft) ui.divDraft = db.dividends.map((r) => ({ ...r }));
     const rows = ui.divDraft;
-    el.innerHTML = `<p>預設會依證交所、櫃買中心的除息資料 × 你的持股<b>自動估算現金股利</b>（扣匯費 10 元、單筆滿 2 萬扣二代健保 2.11%），記在除息日。</p>
-      <p>如果某檔股票你想用實際入帳金額，在下表新增紀錄即可；<b>只要該代號有手動紀錄，該代號就不再自動估算</b>。</p>
-      <div class="tscroll"><table class="grid divs" style="max-width:820px"><thead><tr><th>日期</th><th>代號</th><th>實收金額</th><th>備註</th><th>刪除</th></tr></thead><tbody>
+    el.innerHTML = `<h3>手動股利紀錄</h3><div class="tscroll"><table class="grid divs" style="max-width:820px"><thead><tr><th>日期</th><th>代號</th><th>實收金額</th><th>備註</th><th>刪除</th></tr></thead><tbody>
       ${rows.map((r, k) => `<tr><td><input type="date" data-dv="${k}" data-k="日期" value="${esc(E.normDate(r["日期"]) || "")}"></td>
         <td><input data-dv="${k}" data-k="代號" value="${esc(r["代號"])}"></td>
         <td><input type="number" min="0" step="1" data-dv="${k}" data-k="實收金額" value="${esc(r["實收金額"])}"></td>
@@ -847,7 +845,9 @@
         <th>日期</th><th>代號</th><th class="hide-m">每股</th><th class="hide-m">持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
         ${result.divLog.slice().reverse().map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td class="hide-m">${x["每股"] === null ? "-" : x["每股"]}</td>
           <td class="hide-m">${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
-        </tbody></table></div>` : ""}`;
+        </tbody></table></div>` : ""}
+      <p class="caption" style="margin-top:1.4rem">預設會依證交所、櫃買中心的除息資料 × 你的持股自動估算現金股利（扣匯費 10 元、單筆滿 2 萬扣二代健保 2.11%），記在除息日。<br>
+        如果某檔股票你想用實際入帳金額，在上面的「手動股利紀錄」新增即可；只要該代號有手動紀錄，該代號就不再自動估算。</p>`;
     ui.divMsg = null;
     $$("[data-dv]", el).forEach((inp) => inp.addEventListener("input", () => { rows[Number(inp.dataset.dv)][inp.dataset.k] = inp.value; }));
     $$("[data-dvdel]", el).forEach((b) => b.addEventListener("click", () => { rows.splice(Number(b.dataset.dvdel), 1); render(); }));
