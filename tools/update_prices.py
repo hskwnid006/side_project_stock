@@ -477,11 +477,17 @@ def main():
         store.save()
         update_events(store, start, today + timedelta(days=1))
     elif a.daily:
-        fill_days(store, today - timedelta(days=14), today)
-        store.save()
-        update_events(store, today - timedelta(days=45), today + timedelta(days=1))
+        try:
+            fill_days(store, today - timedelta(days=14), today)
+            store.save()
+            update_events(store, today - timedelta(days=45), today + timedelta(days=1))
+        except RuntimeError as e:  # 證交所半夜常常在維護，抓不到就等下一次，不要讓整個排程失敗
+            log(f"這次抓不到（{e}），下次排程再補")
     elif a.events:
-        update_events(store, today - timedelta(days=10), today + timedelta(days=1))
+        try:
+            update_events(store, today - timedelta(days=10), today + timedelta(days=1))
+        except RuntimeError as e:
+            log(f"這次抓不到（{e}），下次排程再補")
     store.save()
     write_names(store)
 
