@@ -280,7 +280,7 @@
       const t = intraday.time || "";
       const live = intraday.source === "live";
       const kind = t >= "13:30:00" ? "收盤價（官方收盤資料晚一點整理）" : live ? "即時價" : "盤中價";
-      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}${t < "13:30:00" ? `　・　網頁開著時每 ${live ? 2 : 10} 分鐘自動更新` : ""}`;
+      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}`;
     }
     return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
   }
