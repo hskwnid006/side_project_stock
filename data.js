@@ -66,5 +66,36 @@
       div: { ...keepOld(base.div), ...(r.div || {}) }, split: { ...keepOld(base.split), ...(r.split || {}) } };
   }
 
-  root.PnlData = { toEngineMarket, lastPriceInfo, mergeRecent };
+  // ---------------------------------------------------------------- FinMind
+  // 把 FinMind 的資料組成跟官方資料檔一樣的格式：{ d: [日期], c: [收盤價或 null], div: {除息日: 每股現金股利}, split: {日期: 分割比例} }
+  // old：瀏覽器裡存的舊資料（只補 start 以後的日子）；prices：TaiwanStockPrice；results：TaiwanStockDividendResult；
+  // detail：TaiwanStockDividend（只有遇到「權」「權息」才需要）；splits：TaiwanStockSplitPrice（全市場）
+  const round = (x, n) => Number(x.toFixed(n));
+  function buildRecFromFinMind(sym, old, start, prices, results, detail, splits) {
+    const rows = new Map();
+    if (old) old.d.forEach((d, i) => { if (d < start) rows.set(d, old.c[i]); });
+    for (const p of prices) rows.set(p.date, p.Trading_Volume > 0 && p.close > 0 ? p.close : null); // 沒成交的日子跟官方一樣記成沒有收盤價
+    const d = [...rows.keys()].sort();
+    const rec = { n: old ? old.n || "" : "", m: "", d, c: d.map((x) => rows.get(x)), div: {}, split: {} };
+    for (const r of results) {
+      const v = Number(r.stock_and_cache_dividend) || 0;
+      if (r.stock_or_cache_dividend === "息") { if (v > 0) rec.div[r.date] = round(v, 6); continue; }
+      for (const x of detail || []) { // 權、權息：現金股利和配股分開算（配股當成分割，跟 Yahoo 一樣）
+        const cash = (Number(x.CashEarningsDistribution) || 0) + (Number(x.CashStatutorySurplus) || 0);
+        const stock = (Number(x.StockEarningsDistribution) || 0) + (Number(x.StockStatutorySurplus) || 0);
+        if (x.CashExDividendTradingDate === r.date && cash > 0) rec.div[r.date] = round(cash, 6);
+        if (x.StockExDividendTradingDate === r.date && stock > 0) rec.split[r.date] = round(1 + stock * 100 / 1000, 8);
+      }
+    }
+    for (const s of splits || []) { // ETF 分割／反分割：比例 = 分割前收盤 ÷ 分割後參考價，取整數倍
+      if (s.stock_id !== sym || !(s.before_price > 0) || !(s.after_price > 0)) continue;
+      const x = s.before_price / s.after_price;
+      const ratio = x >= 1 ? Math.round(x) : 1 / Math.round(1 / x);
+      if (ratio !== 1) rec.split[s.date] = ratio;
+    }
+    return rec;
+  }
+  const needsDetail = (results) => results.some((r) => r.stock_or_cache_dividend !== "息");
+
+  root.PnlData = { toEngineMarket, lastPriceInfo, mergeRecent, buildRecFromFinMind, needsDetail };
 })(typeof window !== "undefined" ? window : globalThis);

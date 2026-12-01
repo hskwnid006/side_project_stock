@@ -138,21 +138,52 @@
     throw lastErr;
   }
 
-  // 瀏覽器裡的股價快取：每檔的完整股價一天只下載一次，平常只拿 recent.json（最近幾天）和 intraday.json（盤中價）
-  const PCACHE_KEY = STORE_KEY + ".prices";
+  // 瀏覽器裡的股價快取：過去的收盤價、除權息、分割跟 FinMind 拿，每檔一天只更新一次（只補最近幾天）
+  const PCACHE_KEY = STORE_KEY + ".prices2";
+  try { localStorage.removeItem(STORE_KEY + ".prices"); } catch (e) { /* 舊版的快取 */ }
   let priceCache = (() => { try { return JSON.parse(localStorage.getItem(PCACHE_KEY) || "null") || {}; } catch (e) { return {}; } })();
   function savePriceCache() { try { localStorage.setItem(PCACHE_KEY, JSON.stringify(priceCache)); } catch (e) { /* 空間不夠就不存，下次再下載 */ } }
   let loadNote = null; // 讀不到最新資料、先用上次存的資料時的說明
 
+  const FM_URL = "https://api.finmindtrade.com/api/v4/data";
+  const FM_START = "2025-01-01";
+  async function fm(dataset, params = {}, tries = 3) {
+    let lastErr;
+    for (let i = 0; i < tries; i++) {
+      try {
+        const r = await fetch(`${FM_URL}?${new URLSearchParams({ dataset, ...params })}`, { cache: "no-store" });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.status !== 200) throw new Error(r.status === 402 || r.status === 429 ? "FinMind 查詢次數暫時用完" : `FinMind 回應錯誤（${r.status}）`);
+        return j.data || [];
+      } catch (e) {
+        lastErr = e instanceof TypeError ? new Error("連不上 FinMind，可能是網路不穩或今天的查詢次數用完") : e;
+        if (i < tries - 1) await new Promise((res) => setTimeout(res, 1500 * (i + 1)));
+      }
+    }
+    throw lastErr;
+  }
+
   async function loadNames() {
     const today = taipeiNow().date, c = priceCache.names;
-    let j = c && c.day === today ? c.data : null;
-    if (!j) {
-      try { j = await fetchJSON("names.json"); if (j) { priceCache.names = { day: today, data: j }; savePriceCache(); } }
-      catch (e) { j = c ? c.data : null; } // 名稱抓不到不影響計算，先用上次的
+    let map = c && c.day === today ? c.data : null;
+    if (!map) {
+      try {
+        map = {};
+        for (const x of await fm("TaiwanStockInfo")) if (x.stock_id && x.stock_name) map[String(x.stock_id).toUpperCase()] = x.stock_name;
+        priceCache.names = { day: today, data: map }; savePriceCache();
+      } catch (e) { map = c ? c.data : {}; } // 名稱抓不到不影響計算，先用上次的
     }
-    names = {};
-    for (const [k, v] of Object.entries(j || {})) names[k] = Array.isArray(v) ? v[0] : v;
+    names = { ...map };
+  }
+
+  // 某一檔：跟 FinMind 拿股價（有舊資料就只補最近 10 天以後）和除權息，組成資料
+  async function fmSymbol(sym, old, splits) {
+    const lastD = old && old.d.length ? old.d[old.d.length - 1] : null;
+    const start = lastD ? addDays(lastD, -10) : FM_START;
+    const prices = await fm("TaiwanStockPrice", { data_id: sym, start_date: start });
+    const results = await fm("TaiwanStockDividendResult", { data_id: sym, start_date: FM_START });
+    const detail = D.needsDetail(results) ? await fm("TaiwanStockDividend", { data_id: sym, start_date: "2024-01-01" }) : [];
+    return D.buildRecFromFinMind(sym, old, start, prices, results, detail, splits);
   }
 
   // 即時股價：鉅亨網的報價可以讓網頁直接讀（一次拿全部股票），打開網站當下就是最新價格，不用等 GitHub
@@ -176,33 +207,44 @@
       fetched: new Date().toISOString(), p, source: "live" };
   }
 
-  async function loadPrices(symbols) {
+  async function loadPrices(symbols, held = new Set(symbols)) {
     loadError = null; loadNote = null;
     const today = taipeiNow().date;
-    let recent = null;
-    try { recent = await fetchJSON("recent.json"); } catch (e) { loadNote = e.message; }
+    // 今天的價格：鉅亨網即時價；讀不到才用 GitHub 的盤中價
     let gh = null, live = null;
-    try { gh = await fetchJSON("intraday.json"); } catch (e) { /* 有鉅亨網就夠了 */ }
-    try { live = await fetchLive(symbols); liveAt = Date.now(); } catch (e) { /* 鉅亨網讀不到就用 GitHub 的盤中價 */ }
-    // 用比較新的那一份；同一天的話，鉅亨網沒有的股票用 GitHub 的補
-    if (live && (!gh || live.date > gh.date)) intraday = live;
-    else if (live && gh && live.date === gh.date) intraday = { ...live, p: { ...gh.p, ...live.p } };
-    else intraday = gh;
+    try { live = await fetchLive(symbols); liveAt = Date.now(); } catch (e) { /* 改用 GitHub */ }
+    if (!live) { try { gh = await fetchJSON("intraday.json"); } catch (e) { /* 沒有盤中價就用收盤價 */ } }
+    intraday = live || gh;
+    // 過去的價格、除權息、分割：FinMind（每檔一天更新一次）；試用期間 FinMind 讀不到時改用 GitHub 的官方資料
     const cache = (priceCache.syms = priceCache.syms || {});
-    await Promise.all(symbols.map(async (s) => {
-      const c = cache[s];
-      // 今天下載過、而且拿得到 recent.json 補最新幾天，就不用重新下載完整股價
-      if (!(c && c.day === today && recent)) {
-        try {
-          const rec = await fetchJSON(`prices/${s}.json`);
-          if (rec) cache[s] = { day: today, rec }; else delete cache[s];
-        } catch (e) {
-          if (!c) { loadError = e; return; }
-          loadNote = e.message; // 先用上次存的資料
-        }
+    const ageDays = (c) => (c && c.day ? (toUTC(today) - toUTC(c.day)) / 86400000 : Infinity);
+    const stale = symbols.filter((s) => (held.has(s) ? ageDays(cache[s]) >= 1 : ageDays(cache[s]) >= 7));
+    if (stale.length) {
+      let splits = priceCache.splits && priceCache.splits.day === today ? priceCache.splits.data : null;
+      if (!splits) {
+        try { splits = await fm("TaiwanStockSplitPrice", { start_date: FM_START }); priceCache.splits = { day: today, data: splits }; }
+        catch (e) { splits = priceCache.splits ? priceCache.splits.data : null; }
       }
-      symCache[s] = cache[s] ? D.mergeRecent(cache[s].rec, recent && recent.p ? recent.p[s] : null, recent ? recent.from : null) : null;
-    }));
+      // 一次最多同時查 4 檔，對 FinMind 比較友善
+      const queue = stale.slice();
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        while (queue.length) {
+          const s = queue.shift(), c = cache[s];
+          try {
+            if (!splits) throw new Error("連不上 FinMind");
+            cache[s] = { day: today, rec: await fmSymbol(s, c ? c.rec : null, splits), src: "finmind" };
+          } catch (e) {
+            try { // 備援：GitHub 整理的官方資料
+              const rec = await fetchJSON(`prices/${s}.json`);
+              if (rec) { cache[s] = { day: today, rec, src: "github" }; continue; }
+            } catch (e2) { /* 兩邊都讀不到 */ }
+            if (c) loadNote = e.message; // 先用上次存的資料
+            else loadError = e;
+          }
+        }
+      }));
+    }
+    for (const s of symbols) symCache[s] = cache[s] ? cache[s].rec : null;
     for (const s of Object.keys(cache)) if (!symbols.includes(s)) delete cache[s]; // 不再需要的就不存
     savePriceCache();
     ui.loadedBucket = bucket();
@@ -222,7 +264,10 @@
     const s = db.settings;
     const norm = E.normalizeTrades(db.trades, s);
     const syms = [...new Set(norm.trades.map((t) => t.symbol))].sort();
-    if (syms.length) await loadPrices(syms);
+    // 目前還持有的股票（股數加總大於 0）：這些每天更新；已出清的一週更新一次就好，省 FinMind 的查詢次數
+    const net = {};
+    for (const x of norm.trades) net[x.symbol] = (net[x.symbol] || 0) + (x.side === "buy" ? x.shares : -x.shares);
+    if (syms.length) await loadPrices(syms, new Set(syms.filter((s) => net[s] > 0)));
     const market = {};
     for (const sym of syms) { const rec = symCache[sym]; if (rec && Array.isArray(rec.d)) market[sym] = D.toEngineMarket(rec, sym, intraday); }
     const r = E.compute(norm.trades, db.dividends, market, s, names, taipeiNow().date);
@@ -381,7 +426,7 @@
       <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p>
       <p class="line-strong">區間損益：<span style="color:${colorOf(periodPnl)}">${signed(periodPnl)} 元</span></p>
       <div id="chart-pnl" class="chart"></div>
-      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：收盤價用證交所、櫃買中心官方資料，盤中即時價用鉅亨網</p>`;
+      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：收盤價和除權息用 FinMind（資料來自證交所、櫃買中心），即時價用鉅亨網</p>`;
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
 
     const xs = view.map((d) => d.date);
