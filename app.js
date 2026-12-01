@@ -155,12 +155,39 @@
     for (const [k, v] of Object.entries(j || {})) names[k] = Array.isArray(v) ? v[0] : v;
   }
 
+  // 即時股價：鉅亨網的報價可以讓網頁直接讀（一次拿全部股票），打開網站當下就是最新價格，不用等 GitHub
+  const LIVE_URL = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/";
+  let liveAt = 0;
+  async function fetchLive(symbols) {
+    const r = await fetch(`${LIVE_URL}${symbols.map((s) => `TWS:${s}:STOCK`).join(",")}?column=G`, { cache: "no-store" });
+    if (!r.ok) throw new Error(`鉅亨網回應錯誤（${r.status}）`);
+    const j = await r.json();
+    const p = {};
+    let ts = 0;
+    for (const d of j.data || []) {
+      const code = String(d["200010"] || "").trim().toUpperCase(), px = Number(d["6"]);
+      if (code && px > 0) { p[code] = px; ts = Math.max(ts, Number(d["200007"]) || 0); }
+    }
+    if (!ts || !Object.keys(p).length) return null;
+    const parts = {};
+    for (const x of new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ts * 1000))) parts[x.type] = x.value;
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}:${parts.second}`,
+      fetched: new Date().toISOString(), p, source: "live" };
+  }
+
   async function loadPrices(symbols) {
     loadError = null; loadNote = null;
     const today = taipeiNow().date;
     let recent = null;
     try { recent = await fetchJSON("recent.json"); } catch (e) { loadNote = e.message; }
-    try { intraday = await fetchJSON("intraday.json"); } catch (e) { loadNote = loadNote || e.message; }
+    let gh = null, live = null;
+    try { gh = await fetchJSON("intraday.json"); } catch (e) { /* 有鉅亨網就夠了 */ }
+    try { live = await fetchLive(symbols); liveAt = Date.now(); } catch (e) { /* 鉅亨網讀不到就用 GitHub 的盤中價 */ }
+    // 用比較新的那一份；同一天的話，鉅亨網沒有的股票用 GitHub 的補
+    if (live && (!gh || live.date > gh.date)) intraday = live;
+    else if (live && gh && live.date === gh.date) intraday = { ...live, p: { ...gh.p, ...live.p } };
+    else intraday = gh;
     const cache = (priceCache.syms = priceCache.syms || {});
     await Promise.all(symbols.map(async (s) => {
       const c = cache[s];
@@ -196,7 +223,6 @@
     const norm = E.normalizeTrades(db.trades, s);
     const syms = [...new Set(norm.trades.map((t) => t.symbol))].sort();
     if (syms.length) await loadPrices(syms);
-    maybeWakeGitHub();
     const market = {};
     for (const sym of syms) { const rec = symCache[sym]; if (rec && Array.isArray(rec.d)) market[sym] = D.toEngineMarket(rec, sym, intraday); }
     const r = E.compute(norm.trades, db.dividends, market, s, names, taipeiNow().date);
@@ -252,57 +278,12 @@
     if (!p || !p.date) return "股價：還沒有資料";
     if (p.intraday) {
       const t = intraday.time || "";
-      const kind = t >= "13:30:00" ? "收盤價確認中（官方收盤資料約 14:30 後更新）" : "盤中價（約每 10 分鐘更新）";
-      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}　・　網頁開著時每 10 分鐘自動更新`;
+      const live = intraday.source === "live";
+      const kind = t >= "13:30:00" ? "收盤價（官方收盤資料晚一點整理）" : live ? "即時價" : "盤中價";
+      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}${t < "13:30:00" ? `　・　網頁開著時每 ${live ? 2 : 10} 分鐘自動更新` : ""}`;
     }
     return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
   }
-
-  // ------------------------------------------------------------ 叫醒 GitHub 抓股價
-  // GitHub 的排程常常延遲好幾個小時。盤中打開網站時，如果股價超過 20 分鐘沒更新，就用這台裝置的鑰匙請 GitHub 開始跑
-  // （一旦開始，它會每 10 分鐘抓一次直到收盤）。鑰匙要多開 side_project_stock 的 Actions 讀寫權限。
-  const WAKE_KEY = STORE_KEY + ".wake";
-  const WAKE = { msg: "" };
-  function inWakeWindow() {
-    const t = taipeiNow(), m = t.hh * 60 + t.mm;
-    return t.weekday < 5 && m >= 8 * 60 + 40 && m < 14 * 60 + 20;
-  }
-  function pricesStale() {
-    if (!intraday || !intraday.fetched) return true;
-    const age = (Date.now() - new Date(intraday.fetched).getTime()) / 60000;
-    return !(age < 20);
-  }
-  async function maybeWakeGitHub() {
-    if (!syncOn() || !CFG.siteRepo || !inWakeWindow() || !pricesStale()) { WAKE.msg = ""; return; }
-    let last = 0;
-    try { last = Number(localStorage.getItem(WAKE_KEY) || 0); } catch (e) { /* 沒關係 */ }
-    if (Date.now() - last < 15 * 60000) return; // 15 分鐘內叫過了，等它跑
-    localStorage.setItem(WAKE_KEY, String(Date.now()));
-    try {
-      // 已經在跑（或排隊中）就不用再叫
-      const runs = await ghFetch(`${CFG.siteRepo}/actions/runs?per_page=5`, sync.token);
-      if (runs.ok) {
-        const j = await runs.json();
-        if ((j.workflow_runs || []).some((r) => r.status === "in_progress" || r.status === "queued")) {
-          WAKE.msg = "GitHub 正在抓股價，稍後會自動更新。"; renderWakeMsg(); return;
-        }
-      }
-      const r = await ghFetch(`${CFG.siteRepo}/actions/workflows/${CFG.workflow}/dispatches`, sync.token,
-        { method: "POST", body: JSON.stringify({ ref: "main", inputs: { mode: "auto" } }) });
-      if (r.status === 204) {
-        WAKE.msg = "股價超過 20 分鐘沒更新，已經請 GitHub 開始抓，大約 1～3 分鐘後會自動出現。";
-        setTimeout(() => recompute(true), 3 * 60000); // 3 分鐘後再讀一次
-      } else if (r.status === 403 || r.status === 404) {
-        WAKE.msg = "股價超過 20 分鐘沒更新。這台裝置的鑰匙還沒有「叫醒 GitHub」的權限（Actions），請到設定看說明。";
-      } else {
-        WAKE.msg = `股價超過 20 分鐘沒更新，叫醒 GitHub 失敗（${r.status}），10 分鐘後會再試。`;
-      }
-    } catch (e) {
-      WAKE.msg = "股價超過 20 分鐘沒更新，暫時連不上 GitHub，稍後再試。";
-    }
-    renderWakeMsg();
-  }
-  function renderWakeMsg() { const el = $("#wake-msg"); if (el) { el.textContent = WAKE.msg; el.classList.toggle("hidden", !WAKE.msg); } }
 
   function allWarnings() {
     const w = [...result.problems, ...result.warnings];
@@ -381,7 +362,7 @@
 
     el.innerHTML = `
       <div class="price-bar"><span>${priceStatus()}</span></div>
-      <div id="wake-msg" class="msg info ${WAKE.msg ? "" : "hidden"}">${esc(WAKE.msg)}</div>
+
       ${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
       <div class="hero"><div class="k">當日損益　${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</div>
         <div class="v num" style="color:${colorOf(dayPnl)}">${signed(dayPnl)}</div>
@@ -400,7 +381,7 @@
       <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p>
       <p class="line-strong">區間損益：<span style="color:${colorOf(periodPnl)}">${signed(periodPnl)} 元</span></p>
       <div id="chart-pnl" class="chart"></div>
-      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：證交所、櫃買中心官方資料</p>`;
+      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：收盤價用證交所、櫃買中心官方資料，盤中即時價用鉅亨網</p>`;
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
 
     const xs = view.map((d) => d.date);
@@ -1019,10 +1000,10 @@
   setInterval(() => {
     const t = taipeiNow(), m = t.hh * 60 + t.mm;
     if (t.weekday >= 5 || m < 9 * 60 || m >= 15 * 60 + 30 || !result || !db.trades.length) return;
-    if (bucket() === ui.loadedBucket) return;
     const a = document.activeElement;
-    if (ui.editing !== null || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))) return; // 正在輸入時先不要重畫
-    recompute(true);
+    if (document.visibilityState !== "visible" || ui.editing !== null || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))) return; // 正在輸入時先不要重畫
+    const liveDue = m < 13 * 60 + 35 && Date.now() - liveAt >= 2 * 60000; // 盤中每 2 分鐘拿一次即時價
+    if (liveDue || bucket() !== ui.loadedBucket) recompute(true);
   }, 60000);
 
   // 點表頭篩選以外的地方就關掉篩選視窗
@@ -1250,9 +1231,7 @@
     }
     h += `<p class="caption">狀態：<b style="color:var(--ink)">${esc(syncStatusText())}</b>　・　repo：${esc(sync.repo)}　・　要找以前的資料：到 GitHub 打開這個 repo → data.json → History</p>
       <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn" id="sy-now">${icon("refresh")}立即同步</button>
-      <button class="btn" id="sy-stop">${icon("x")}這台裝置停止同步</button></div>${msgBox(ui.syncMsg)}
-      <p class="caption">盤中打開網站時，如果股價超過 20 分鐘沒更新，網站會用這台裝置的鑰匙請 GitHub 開始抓股價。
-        鑰匙要多開一個權限：repo 加選 side_project_stock，Permissions 的 Actions 選 Read and write。</p>`;
+      <button class="btn" id="sy-stop">${icon("x")}這台裝置停止同步</button></div>${msgBox(ui.syncMsg)}`;
     return h;
   }
 
