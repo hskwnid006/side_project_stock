@@ -196,6 +196,7 @@
     const norm = E.normalizeTrades(db.trades, s);
     const syms = [...new Set(norm.trades.map((t) => t.symbol))].sort();
     if (syms.length) await loadPrices(syms);
+    maybeWakeGitHub();
     const market = {};
     for (const sym of syms) { const rec = symCache[sym]; if (rec && Array.isArray(rec.d)) market[sym] = D.toEngineMarket(rec, sym, intraday); }
     const r = E.compute(norm.trades, db.dividends, market, s, names, taipeiNow().date);
@@ -256,6 +257,52 @@
     }
     return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
   }
+
+  // ------------------------------------------------------------ 叫醒 GitHub 抓股價
+  // GitHub 的排程常常延遲好幾個小時。盤中打開網站時，如果股價超過 20 分鐘沒更新，就用這台裝置的鑰匙請 GitHub 開始跑
+  // （一旦開始，它會每 10 分鐘抓一次直到收盤）。鑰匙要多開 side_project_stock 的 Actions 讀寫權限。
+  const WAKE_KEY = STORE_KEY + ".wake";
+  const WAKE = { msg: "" };
+  function inWakeWindow() {
+    const t = taipeiNow(), m = t.hh * 60 + t.mm;
+    return t.weekday < 5 && m >= 8 * 60 + 40 && m < 14 * 60 + 20;
+  }
+  function pricesStale() {
+    if (!intraday || !intraday.fetched) return true;
+    const age = (Date.now() - new Date(intraday.fetched).getTime()) / 60000;
+    return !(age < 20);
+  }
+  async function maybeWakeGitHub() {
+    if (!syncOn() || !CFG.siteRepo || !inWakeWindow() || !pricesStale()) { WAKE.msg = ""; return; }
+    let last = 0;
+    try { last = Number(localStorage.getItem(WAKE_KEY) || 0); } catch (e) { /* 沒關係 */ }
+    if (Date.now() - last < 15 * 60000) return; // 15 分鐘內叫過了，等它跑
+    localStorage.setItem(WAKE_KEY, String(Date.now()));
+    try {
+      // 已經在跑（或排隊中）就不用再叫
+      const runs = await ghFetch(`${CFG.siteRepo}/actions/runs?per_page=5`, sync.token);
+      if (runs.ok) {
+        const j = await runs.json();
+        if ((j.workflow_runs || []).some((r) => r.status === "in_progress" || r.status === "queued")) {
+          WAKE.msg = "GitHub 正在抓股價，稍後會自動更新。"; renderWakeMsg(); return;
+        }
+      }
+      const r = await ghFetch(`${CFG.siteRepo}/actions/workflows/${CFG.workflow}/dispatches`, sync.token,
+        { method: "POST", body: JSON.stringify({ ref: "main", inputs: { mode: "auto" } }) });
+      if (r.status === 204) {
+        WAKE.msg = "股價超過 20 分鐘沒更新，已經請 GitHub 開始抓，大約 1～3 分鐘後會自動出現。";
+        setTimeout(() => recompute(true), 3 * 60000); // 3 分鐘後再讀一次
+      } else if (r.status === 403 || r.status === 404) {
+        WAKE.msg = "股價超過 20 分鐘沒更新。這台裝置的鑰匙還沒有「叫醒 GitHub」的權限（Actions），請到設定看說明。";
+      } else {
+        WAKE.msg = `股價超過 20 分鐘沒更新，叫醒 GitHub 失敗（${r.status}），10 分鐘後會再試。`;
+      }
+    } catch (e) {
+      WAKE.msg = "股價超過 20 分鐘沒更新，暫時連不上 GitHub，稍後再試。";
+    }
+    renderWakeMsg();
+  }
+  function renderWakeMsg() { const el = $("#wake-msg"); if (el) { el.textContent = WAKE.msg; el.classList.toggle("hidden", !WAKE.msg); } }
 
   function allWarnings() {
     const w = [...result.problems, ...result.warnings];
@@ -334,6 +381,7 @@
 
     el.innerHTML = `
       <div class="price-bar"><span>${priceStatus()}</span></div>
+      <div id="wake-msg" class="msg info ${WAKE.msg ? "" : "hidden"}">${esc(WAKE.msg)}</div>
       ${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
       <div class="hero"><div class="k">當日損益　${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</div>
         <div class="v num" style="color:${colorOf(dayPnl)}">${signed(dayPnl)}</div>
@@ -1202,7 +1250,9 @@
     }
     h += `<p class="caption">狀態：<b style="color:var(--ink)">${esc(syncStatusText())}</b>　・　repo：${esc(sync.repo)}　・　要找以前的資料：到 GitHub 打開這個 repo → data.json → History</p>
       <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn" id="sy-now">${icon("refresh")}立即同步</button>
-      <button class="btn" id="sy-stop">${icon("x")}這台裝置停止同步</button></div>${msgBox(ui.syncMsg)}`;
+      <button class="btn" id="sy-stop">${icon("x")}這台裝置停止同步</button></div>${msgBox(ui.syncMsg)}
+      <p class="caption">盤中打開網站時，如果股價超過 20 分鐘沒更新，網站會用這台裝置的鑰匙請 GitHub 開始抓股價。
+        鑰匙要多開一個權限：repo 加選 side_project_stock，Permissions 的 Actions 選 Read and write。</p>`;
     return h;
   }
 
