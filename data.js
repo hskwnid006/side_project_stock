@@ -1,10 +1,10 @@
-/* 讀取股價資料檔（由 GitHub Actions 的 tools/update_prices.py 產生），轉成計算引擎要的格式。 */
+/* 把股價資料（FinMind 的過去股價、除權息、分割＋鉅亨網即時價）轉成計算引擎要的格式。 */
 (function (root) {
   "use strict";
 
   const isNum = (x) => typeof x === "number" && Number.isFinite(x);
 
-  /* rec：prices/<代號>.json 的內容；intraday：intraday.json（可省略）
+  /* rec：{ d: [日期], c: [收盤價], div, split }（buildRecFromFinMind 組出來的）；intraday：鉅亨網即時價（可省略）
    * 回傳 { dates, close, dividend, split }：收盤價與股利依「之後的分割」換算成分割後的單位（跟 Yahoo 一樣）。 */
   function toEngineMarket(rec, sym, intraday) {
     const rows = new Map();
@@ -53,21 +53,8 @@
     return { date: last, time: "", intraday: false };
   }
 
-  /* 把「瀏覽器裡存的完整股價」和 recent.json 的最近幾天合併。
-   * recent（r）裡有的日期以 r 為準；r 的視窗（from 以後）裡的除權息也以 r 為準。 */
-  function mergeRecent(base, r, from) {
-    if (!r) return base;
-    const rows = new Map();
-    base.d.forEach((d, i) => rows.set(d, base.c[i]));
-    r.d.forEach((d, i) => rows.set(d, r.c[i]));
-    const d = [...rows.keys()].sort();
-    const keepOld = (obj) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !from || k < from));
-    return { ...base, d, c: d.map((x) => rows.get(x)),
-      div: { ...keepOld(base.div), ...(r.div || {}) }, split: { ...keepOld(base.split), ...(r.split || {}) } };
-  }
-
   // ---------------------------------------------------------------- FinMind
-  // 把 FinMind 的資料組成跟官方資料檔一樣的格式：{ d: [日期], c: [收盤價或 null], div: {除息日: 每股現金股利}, split: {日期: 分割比例} }
+  // 把 FinMind 的資料組成：{ d: [日期], c: [收盤價或 null], div: {除息日: 每股現金股利}, split: {日期: 分割比例} }
   // old：瀏覽器裡存的舊資料（只補 start 以後的日子）；prices：TaiwanStockPrice；results：TaiwanStockDividendResult；
   // detail：TaiwanStockDividend（只有遇到「權」「權息」才需要）；splits：TaiwanStockSplitPrice（全市場）
   const round = (x, n) => Number(x.toFixed(n));
@@ -97,5 +84,5 @@
   }
   const needsDetail = (results) => results.some((r) => r.stock_or_cache_dividend !== "息");
 
-  root.PnlData = { toEngineMarket, lastPriceInfo, mergeRecent, buildRecFromFinMind, needsDetail };
+  root.PnlData = { toEngineMarket, lastPriceInfo, buildRecFromFinMind, needsDetail };
 })(typeof window !== "undefined" ? window : globalThis);

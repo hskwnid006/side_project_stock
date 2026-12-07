@@ -3,8 +3,6 @@
   "use strict";
   const E = window.PnlEngine, D = window.PnlData;
   const CFG = window.PNL_CONFIG || {};
-  const params = new URLSearchParams(location.search);
-  const DATA_BASE = params.get("data") || CFG.dataBase || "data/";
   const STORE_KEY = CFG.storeKey || "side_project_stock.v1";
   const SYNC_KEY = STORE_KEY + ".sync"; // 雲端同步的設定（repo、通行碼）只存在這台裝置
   const WEEKDAYS = "一二三四五六日";
@@ -121,22 +119,6 @@
   let result = null;
 
   function bucket() { const t = taipeiNow(); return `${t.date}-${t.hh}-${Math.floor(t.mm / 10)}`; }
-  // 讀股價檔：失敗會等一下再試（最多 3 次）；錯誤訊息寫清楚原因，方便查問題
-  async function fetchJSON(path, tries = 3) {
-    let lastErr;
-    for (let i = 0; i < tries; i++) {
-      try {
-        const r = await fetch(`${DATA_BASE}${path}?t=${bucket()}`, { cache: "no-cache" });
-        if (r.status === 404) return null;
-        if (!r.ok) throw new Error(r.status === 429 ? "GitHub 暫時限制下載（429）" : `GitHub 回應錯誤（${r.status}）`);
-        return await r.json();
-      } catch (e) {
-        lastErr = e instanceof TypeError ? new Error("網路連不上") : e;
-        if (i < tries - 1) await new Promise((res) => setTimeout(res, 1500 * (i + 1)));
-      }
-    }
-    throw lastErr;
-  }
 
   // 瀏覽器裡的股價快取：過去的收盤價、除權息、分割跟 FinMind 拿，每檔一天只更新一次（只補最近幾天）
   const PCACHE_KEY = STORE_KEY + ".prices2";
@@ -186,7 +168,7 @@
     return D.buildRecFromFinMind(sym, old, start, prices, results, detail, splits);
   }
 
-  // 即時股價：鉅亨網的報價可以讓網頁直接讀（一次拿全部股票），打開網站當下就是最新價格，不用等 GitHub
+  // 即時股價：鉅亨網的報價可以讓網頁直接讀（一次拿全部股票），打開網站當下就是最新價格
   const LIVE_URL = "https://ws.api.cnyes.com/ws/api/v1/quote/quotes/";
   let liveAt = 0;
   async function fetchLive(symbols) {
@@ -210,12 +192,11 @@
   async function loadPrices(symbols, held = new Set(symbols)) {
     loadError = null; loadNote = null;
     const today = taipeiNow().date;
-    // 今天的價格：鉅亨網即時價；讀不到才用 GitHub 的盤中價
-    let gh = null, live = null;
-    try { live = await fetchLive(symbols); liveAt = Date.now(); } catch (e) { /* 改用 GitHub */ }
-    if (!live) { try { gh = await fetchJSON("intraday.json"); } catch (e) { /* 沒有盤中價就用收盤價 */ } }
-    intraday = live || gh;
-    // 過去的價格、除權息、分割：FinMind（每檔一天更新一次）；試用期間 FinMind 讀不到時改用 GitHub 的官方資料
+    // 今天的價格：鉅亨網即時價；讀不到就先用最近的收盤價
+    let live = null;
+    try { live = await fetchLive(symbols); liveAt = Date.now(); } catch (e) { /* 沒有即時價就用收盤價 */ }
+    intraday = live;
+    // 過去的價格、除權息、分割：FinMind（還持有的每天更新、已出清的一週一次）；讀不到就先用瀏覽器裡上次存的資料
     const cache = (priceCache.syms = priceCache.syms || {});
     const ageDays = (c) => (c && c.day ? (toUTC(today) - toUTC(c.day)) / 86400000 : Infinity);
     const stale = symbols.filter((s) => (held.has(s) ? ageDays(cache[s]) >= 1 : ageDays(cache[s]) >= 7));
@@ -234,10 +215,6 @@
             if (!splits) throw new Error("連不上 FinMind");
             cache[s] = { day: today, rec: await fmSymbol(s, c ? c.rec : null, splits), src: "finmind" };
           } catch (e) {
-            try { // 備援：GitHub 整理的官方資料
-              const rec = await fetchJSON(`prices/${s}.json`);
-              if (rec) { cache[s] = { day: today, rec, src: "github" }; continue; }
-            } catch (e2) { /* 兩邊都讀不到 */ }
             if (c) loadNote = e.message; // 先用上次存的資料
             else loadError = e;
           }
@@ -323,8 +300,7 @@
     if (!p || !p.date) return "股價：還沒有資料";
     if (p.intraday) {
       const t = intraday.time || "";
-      const live = intraday.source === "live";
-      const kind = t >= "13:30:00" ? "收盤價" : live ? "即時價" : "盤中價";
+      const kind = t >= "13:30:00" ? "收盤價" : "即時價";
       return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}`;
     }
     return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
