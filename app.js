@@ -404,11 +404,23 @@
   const PLOT_CFG = { displayModeBar: false, responsive: true };
   // 手機：圖表不能拖曳、放大，手指滑動就是捲動頁面；點一下可以看數字
   const plotCfg = () => (isMobile() ? { ...PLOT_CFG, scrollZoom: false, doubleClick: false } : PLOT_CFG);
+  // 手機：左邊的數字改成「萬」為單位、字小一點，圖就能寬一點
+  function wanTicks(lo, hi) {
+    const raw = (hi - lo) / 4;
+    if (!(raw > 0)) return {};
+    const p = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || 10 * p;
+    const vals = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) vals.push(Math.round(v));
+    const d = step % 10000 === 0 ? 0 : step % 1000 === 0 ? 1 : 2;
+    return { tickmode: "array", tickvals: vals, ticktext: vals.map((v) => (v === 0 ? "0" : `${fmt(v / 1e4, d)}萬`)) };
+  }
   function mobileLayout(layout, heightM) {
     if (!isMobile()) return layout;
-    const out = { ...layout, height: heightM, dragmode: false, margin: { t: 36, b: 24, l: 66, r: 10 },
+    const out = { ...layout, height: heightM, dragmode: false, margin: { t: 36, b: 24, l: 46, r: 22 },
       legend: { ...(layout.legend || {}), y: 1.14, font: { size: 11 } } };
-    for (const k of ["xaxis", "yaxis", "yaxis2"]) if (layout[k]) out[k] = { ...layout[k], fixedrange: true };
+    for (const k of ["xaxis", "yaxis", "yaxis2"]) if (layout[k]) out[k] = { ...layout[k], fixedrange: true, tickfont: { size: 10 } };
+    for (const k of ["yaxis", "yaxis2"]) if (out[k] && Array.isArray(out[k].range)) { out[k] = { ...out[k], ...wanTicks(...out[k].range) }; delete out[k].dtick; }
     if (out.xaxis) { delete out.xaxis.dtick; out.xaxis.nticks = 5; } // 手機上月份刻度太密，改成自動、最多約 5 個
     return out;
   }
@@ -551,6 +563,7 @@
       while (span / step > 10) { k += 1; step = baseStep * 10 ** Math.floor(k / 3) * [1, 2, 5][k % 3]; }
       y1.dtick = step;
     }
+    const dpLo = Math.min(...dp, 0), dpHi = Math.max(...dp, 0), dpPad = (dpHi - dpLo) * 0.08 || 1;
     Plotly.newPlot($("#chart-pnl", el), [
       { type: "scatter", x: xs, y: tot, name: "總損益", line: { color: C.ink, width: 2 }, xaxis: "x", yaxis: "y",
         hovertemplate: "%{x|%Y-%m-%d}<br>總損益 %{y:,.0f}<extra></extra>" },
@@ -560,7 +573,7 @@
       { type: "bar", x: xs, y: dp, name: "當日損益", marker: { color: dp.map((v) => colorOf(v)) }, xaxis: "x", yaxis: "y2",
         hovertemplate: "%{x|%Y-%m-%d}<br>當日 %{y:+,.0f}<extra></extra>" },
     ], mobileLayout({ ...baseLayout(480), legend: { orientation: "h", y: 1.06 }, xaxis: xAxis({ anchor: "y2", ...tick }), yaxis: y1,
-      yaxis2: axis({ domain: [0, 0.28], tickformat: ",.0f" }),
+      yaxis2: axis({ domain: [0, 0.28], tickformat: ",.0f", range: [dpLo - dpPad, dpHi + dpPad] }),
       shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 0, y1: 0, line: { color: C.muted, width: 1 } }] }, 470), plotCfg());
   }
 
@@ -584,14 +597,15 @@
         <div class="big num ${cls(unr)}" data-n="unr">${signed(unr)}</div>
         <div class="hs-sub num">成本 ${fmt(cost)}・市值 ${fmt(mvSum)}・今日 <span class="${cls(today)}">${signed(today)}</span></div></section>
         <div class="hgrid">${cur.map((x) => { const w = mvSum > 0 ? x["市值"] / mvSum * 100 : 0;
-          return `<div class="card hc2"><div class="top"><h4>${esc(x["名稱"] || x["代號"])}<small class="num">${esc(x["代號"])}・${fmt(x["持股"])} 股</small></h4>
-            <span class="num muted">市值 ${fmt(x["市值"])}</span></div>
-            <div class="m"><div><small>今日貢獻</small><b class="num ${cls(x["今日損益"])}" data-n="hct-${esc(x["代號"])}">${signed(x["今日損益"])}</b></div>
+          return `<div class="card hc2 ${ui.holdOpen && ui.holdOpen.has(x["代號"]) ? "open" : ""}" data-hc="${esc(x["代號"])}"><div class="top"><h4>${esc(x["名稱"] || x["代號"])}<small class="num">${esc(x["代號"])}・${fmt(x["持股"])} 股</small></h4>
+            <span class="num muted">市值 ${fmt(x["市值"])}${icon("down")}</span></div>
+            <div class="m"><div><small>今日損益</small><b class="num ${cls(x["今日損益"])}" data-n="hct-${esc(x["代號"])}">${signed(x["今日損益"])}</b></div>
               <div><small>累積報酬（扣賣出成本）</small><b class="num ${cls(x.pnl)}" data-n="hcp-${esc(x["代號"])}">${signed(x.pnl)} <em>${isNum(x.pct) ? signed(x.pct, 2) + "%" : ""}</em></b></div></div>
+            <div class="more"><div class="more-in">
             <div class="track"><i style="width:${w.toFixed(1)}%"></i></div>
             <div class="hf num"><span>占總市值 ${w.toFixed(1)}%</span><span>收盤 ${n(x["收盤價"], 2)} <span class="${cls(x["今日漲跌"], 2)}">${isNum(x["今日漲跌"]) ? signed(x["今日漲跌"], 2) : ""}</span>・均價 ${n(x["平均成本"], 2)}</span></div>
-            <div class="hf num"><span>已實現（含股利）<span class="${cls(x["已實現損益(含股利)"])}">${signed(x["已實現損益(含股利)"])}</span></span><span>預估賣出成本 ${fmt(x.sell)}</span></div></div>`; }).join("")}</div>
-        <p class="caption">「累積報酬」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>`;
+            <div class="hf num"><span>已實現（含股利）<span class="${cls(x["已實現損益(含股利)"])}">${signed(x["已實現損益(含股利)"])}</span></span><span>預估賣出成本 ${fmt(x.sell)}</span></div></div></div></div>`; }).join("")}</div>
+        <p class="caption">點一下卡片可以看收盤價、均價、已實現、佔總市值。「累積報酬」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>`;
     }
     if ((view === "closed" || !mobile) && closed.length) {
       const sum = closed.reduce((a, x) => a + x["已實現損益(含股利)"], 0);
@@ -602,6 +616,13 @@
     } else if (view === "closed") h += '<p class="caption">還沒有已出清的股票。</p>';
     el.innerHTML = h;
     bindHv();
+    // 點一下卡片展開／收起詳細小字（記住開著哪幾檔，盤中更新也不會收回去）
+    ui.holdOpen = ui.holdOpen || new Set();
+    $$("[data-hc]", el).forEach((c) => c.addEventListener("click", () => {
+      const k = c.dataset.hc, open = !ui.holdOpen.has(k);
+      if (open) ui.holdOpen.add(k); else ui.holdOpen.delete(k);
+      c.classList.toggle("open", open);
+    }));
   }
 
   // ------------------------------------------------------------ 每日損益
@@ -638,7 +659,7 @@
     const y = today.slice(0, 4);
     const dlabel = (ds) => (ds.slice(0, 4) === y ? ds.slice(5).replace("-", "/") : slash(ds));
     el.innerHTML = `<div class="daily2"><div>
-      <div class="dsearch"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick)}"></label>
+      <div class="dsearch"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick || (today >= first ? today : first))}"></label>
         <button class="btn" id="dclear" ${ui.dailyPick ? "" : "disabled"}>清除日期</button></div>
       ${note ? `<div class="msg warn">${esc(note)}</div>` : ""}
       <section class="card dlist">${shown.map((r) => `<div class="drow ${r.date === sel ? "on" : ""}" data-day="${r.date}">

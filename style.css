@@ -138,6 +138,15 @@ svg.ic { width: 1.05em; height: 1.05em; stroke: currentColor; fill: none; stroke
 .track { height: 6px; border-radius: 3px; background: var(--soft); margin-top: .75rem; overflow: hidden; }
 .track i { display: block; height: 100%; border-radius: 3px; background: #C7C7CC; }
 .hf { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; font-size: .74rem; color: var(--muted); margin-top: .35rem; }
+/* 持股卡片：點一下展開詳細小字 */
+.hc2 { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.hc2 .top > span { display: inline-flex; align-items: center; gap: .3rem; }
+.hc2 .top svg { color: #C7C7CC; transition: transform .3s var(--ease, ease); }
+.hc2.open .top svg { transform: rotate(180deg); }
+.hc2 .more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .32s cubic-bezier(.2, .8, .2, 1); }
+.hc2.open .more { grid-template-rows: 1fr; }
+.hc2 .more-in { overflow: hidden; min-height: 0; }
+.hc2 .more-in > .track { margin-top: .75rem; }
 
 /* ---------------- 每日 */
 .daily2 { display: grid; grid-template-columns: minmax(340px, 440px) 1fr; gap: 14px; align-items: start; }
@@ -317,7 +326,8 @@ input.sw:checked:active::after { left: 17px; }
   /* 底部白色膠囊導覽：大拇指點得到，目前分頁顯示文字 */
   .tabs { position: fixed; left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right));
     bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 30; justify-content: space-between; padding: 7px; border-radius: 32px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, .04); }
+    /* 跟底下的白卡片分開：細邊框＋淺淺的影子 */
+    background: rgba(255, 255, 255, .96); box-shadow: 0 0 0 1px rgba(60, 60, 67, .14), 0 8px 24px rgba(0, 0, 0, .12), 0 1px 3px rgba(0, 0, 0, .06); }
   .tabs button { padding: 0 .9rem; height: 50px; min-width: 50px; justify-content: center; border-radius: 25px; }
   .tabs button span { display: none; }
   .tabs button.on span { display: inline; }
