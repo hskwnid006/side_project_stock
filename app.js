@@ -507,7 +507,7 @@
     const isToday = end === taipeiNow().date;
     const holdList = cur.length ? cur.map((h) => `<div class="lrow" data-go="hold"><div class="t"><b>${esc(h["名稱"] || h["代號"])}</b>
         <small class="num">${esc(h["代號"])}・市值 ${fmt(h["市值"])}</small></div>
-        <div class="v num"><small>報酬</small><b class="${cls(h.pct, 2)}" data-n="hp-${esc(h["代號"])}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</b></div></div>`).join("")
+        <div class="v num"><small>報酬率</small><b class="${cls(h.pct, 2)}" data-n="hp-${esc(h["代號"])}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</b></div></div>`).join("")
       : '<p class="caption">目前沒有持股。</p>';
 
     el.innerHTML = `${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
@@ -521,7 +521,7 @@
       </div><div class="ov-r">
         <div class="stats3 o2">
           <div class="card stat"><small>總損益</small><b class="num ${cls(last["總損益"])}" data-n="tot">${signed(last["總損益"])}</b>
-            <i class="num">報酬（扣賣出成本）<span class="${cls(last["未實現損益"])}">${signed(last["未實現損益"])}</span></i></div>
+            <i class="num">未實現損益<span class="${cls(last["未實現損益"])}">${signed(last["未實現損益"])}</span></i></div>
           <div class="card stat"><small>目前市值</small><b class="num" data-n="mv">${fmt(last["市值"])}</b><i class="num">持股成本 ${fmt(last["持股成本"])}</i></div>
           <div class="card stat"><small>已實現（含股利）</small><b class="num ${cls(last["已實現損益"])}">${signed(last["已實現損益"])}</b>
             <i class="num">今年股利 ${fmt(divThisYear())}</i></div>
@@ -533,7 +533,7 @@
           <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p></section>
         <section class="card o5"><div class="card-h"><b>區間損益</b><span class="big2 num ${cls(periodPnl)}">${signed(periodPnl)} 元</span></div>
           <div id="chart-pnl" class="chart"></div></section>
-        <p class="caption o6">總損益、報酬已扣除預估賣出成本 ${fmt(last["預估賣出成本"])} 元（手續費 0.1425% ＋ 交易稅），算法同元大 app 庫存頁的「不含息報酬」。
+        <p class="caption o6">總損益、未實現損益已扣除預估賣出成本 ${fmt(last["預估賣出成本"])} 元（手續費 0.1425% ＋ 交易稅），算法同元大 app 庫存頁的「不含息報酬」。
           累計手續費 ${fmt(last["累計手續費"])} 元・累計交易稅 ${fmt(last["累計交易稅"])} 元・股價來源：收盤價和除權息用 FinMind（資料來自證交所、櫃買中心），即時價用鉅亨網。</p>
       </div></div>`;
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
@@ -567,8 +567,8 @@
     Plotly.newPlot($("#chart-pnl", el), [
       { type: "scatter", x: xs, y: tot, name: "總損益", line: { color: C.ink, width: 2 }, xaxis: "x", yaxis: "y",
         hovertemplate: "%{x|%Y-%m-%d}<br>總損益 %{y:,.0f}<extra></extra>" },
-      { type: "scatter", x: xs, y: unr, name: "報酬（扣賣出成本）", line: { color: C.muted, width: 1, dash: "dot" }, xaxis: "x", yaxis: "y",
-        hovertemplate: "報酬 %{y:,.0f}<extra></extra>" },
+      { type: "scatter", x: xs, y: unr, name: "未實現損益", line: { color: C.muted, width: 1, dash: "dot" }, xaxis: "x", yaxis: "y",
+        hovertemplate: "未實現損益 %{y:,.0f}<extra></extra>" },
       ...peakTrace(xs, tot, C.ink, true, { xaxis: "x", yaxis: "y" }),
       { type: "bar", x: xs, y: dp, name: "當日損益", marker: { color: dp.map((v) => colorOf(v)) }, xaxis: "x", yaxis: "y2",
         hovertemplate: "%{x|%Y-%m-%d}<br>當日 %{y:+,.0f}<extra></extra>" },
@@ -593,19 +593,19 @@
     if (view === "cur") {
       const unr = cur.reduce((a, x) => a + x.pnl, 0), cost = cur.reduce((a, x) => a + x.basis, 0);
       const today = cur.reduce((a, x) => a + (Number(x["今日損益"]) || 0), 0);
-      h += `<section class="card hero2 hsum"><div class="h-l"><span>未實現損益</span><span>扣預估賣出成本</span></div>
+      h += `<section class="card hero2 hsum"><div class="h-l"><span>未實現損益</span><span></span></div>
         <div class="big num ${cls(unr)}" data-n="unr">${signed(unr)}</div>
         <div class="hs-sub num">成本 ${fmt(cost)}・市值 ${fmt(mvSum)}・今日 <span class="${cls(today)}">${signed(today)}</span></div></section>
         <div class="hgrid">${cur.map((x) => { const w = mvSum > 0 ? x["市值"] / mvSum * 100 : 0;
           return `<div class="card hc2 ${ui.holdOpen && ui.holdOpen.has(x["代號"]) ? "open" : ""}" data-hc="${esc(x["代號"])}"><div class="top"><h4>${esc(x["名稱"] || x["代號"])}<small class="num">${esc(x["代號"])}・${fmt(x["持股"])} 股</small></h4>
             <span class="num muted">市值 ${fmt(x["市值"])}${icon("down")}</span></div>
             <div class="m"><div><small>今日損益</small><b class="num ${cls(x["今日損益"])}" data-n="hct-${esc(x["代號"])}">${signed(x["今日損益"])}</b></div>
-              <div><small>累積報酬（扣賣出成本）</small><b class="num ${cls(x.pnl)}" data-n="hcp-${esc(x["代號"])}">${signed(x.pnl)} <em>${isNum(x.pct) ? signed(x.pct, 2) + "%" : ""}</em></b></div></div>
+              <div><small>未實現損益</small><b class="num ${cls(x.pnl)}" data-n="hcp-${esc(x["代號"])}">${signed(x.pnl)} <em>${isNum(x.pct) ? signed(x.pct, 2) + "%" : ""}</em></b></div></div>
             <div class="more"><div class="more-in">
             <div class="track"><i style="width:${w.toFixed(1)}%"></i></div>
             <div class="hf num"><span>占總市值 ${w.toFixed(1)}%</span><span>收盤 ${n(x["收盤價"], 2)} <span class="${cls(x["今日漲跌"], 2)}">${isNum(x["今日漲跌"]) ? signed(x["今日漲跌"], 2) : ""}</span>・均價 ${n(x["平均成本"], 2)}</span></div>
             <div class="hf num"><span>已實現（含股利）<span class="${cls(x["已實現損益(含股利)"])}">${signed(x["已實現損益(含股利)"])}</span></span><span>預估賣出成本 ${fmt(x.sell)}</span></div></div></div></div>`; }).join("")}</div>
-        <p class="caption">點一下卡片可以看收盤價、均價、已實現、佔總市值。「累積報酬」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>`;
+        <p class="caption">點一下卡片可以看收盤價、均價、已實現、佔總市值。「未實現損益」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>`;
     }
     if ((view === "closed" || !mobile) && closed.length) {
       const sum = closed.reduce((a, x) => a + x["已實現損益(含股利)"], 0);
