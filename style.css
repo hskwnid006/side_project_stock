@@ -56,7 +56,7 @@ svg.ic { width: 1.05em; height: 1.05em; stroke: currentColor; fill: none; stroke
   display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn:hover { color: var(--ink); background: var(--sel); }
 .icon-btn:disabled { opacity: .35; cursor: default; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chips button { font: 500 .85rem var(--font); background: var(--card); border: none; border-radius: 20px; padding: .5rem 1rem; cursor: pointer; color: var(--ink); }
 .chips button.on { box-shadow: inset 0 0 0 1.5px var(--ink); font-weight: 700; }
 .chips.sm button { background: var(--soft); padding: .4rem .8rem; font-size: .8rem; }
@@ -245,6 +245,48 @@ input.sw:checked::after { left: 23px; }
 .set-grid.two { grid-template-columns: 1fr; }
 .set-grid input { width: 100%; }
 .radio { display: flex; gap: 1rem; align-items: center; }
+
+/* ---------------- 手感動畫（參考 Liquid Glass） */
+:root { --ease: cubic-bezier(.2, .8, .2, 1); --t: .38s; }
+/* 選中框：從舊的位置滑到新的位置（導覽是淺灰底、其他是細框） */
+[data-slide] { position: relative; }
+[data-slide] > :not(.ind) { position: relative; z-index: 1; }
+.ind { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform, width;
+  transition: transform var(--t) var(--ease), width var(--t) var(--ease), height var(--t) var(--ease), box-shadow var(--t) ease; }
+.ind.fill { z-index: 0; background: var(--sel); border-radius: 24px; }
+.ind.ring { z-index: 2; border-radius: 20px; box-shadow: inset 0 0 0 1.5px var(--ink); }
+.seg .ind.ring { border-radius: 14px; }
+.seg2 .ind.ring { border-radius: 9px; }
+.ind[data-tone="buy"] { box-shadow: inset 0 0 0 1.5px var(--up); }
+.ind[data-tone="sell"] { box-shadow: inset 0 0 0 1.5px var(--down); }
+.tabs.has-ind > button.on { background: transparent; }
+.has-ind > .on { box-shadow: none !important; }
+
+/* 按下去微微縮小、放開彈回；手機上不要灰色閃一下 */
+.btn, .icon-btn, .tabs button, .chips button, .seg label, .seg2 label, .lrow[data-go], .drow, input.sw {
+  -webkit-tap-highlight-color: transparent; transition: transform .15s var(--ease), background .2s ease, color .2s ease; }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .tabs button:active, .chips button:active, .seg label:active, .seg2 label:active { transform: scale(.95); }
+.lrow[data-go]:active, .drow:active { transform: scale(.985); }
+
+/* 數字更新：從模糊裡浮上來；大數字一個字一個字出來 */
+@keyframes num-in { from { opacity: 0; filter: blur(4px); transform: translateY(5px); } }
+@keyframes ch-in { from { opacity: 0; filter: blur(8px); } }
+.num-in { display: inline-block; animation: num-in var(--t) var(--ease) both; }
+.big .ch { display: inline-block; animation: ch-in .42s ease-out both; }
+/* 換分頁：內容輕輕浮上來 */
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } }
+#view.view-in { animation: view-in .3s var(--ease); }
+
+/* 開關：按住時圓鈕拉長 */
+input.sw::after { transition: left .25s var(--ease), width .25s var(--ease); }
+input.sw:active::after { width: 30px; }
+input.sw:checked:active::after { left: 17px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ind, .tabs button, .chips button, .seg label, .seg2 label, .btn, .icon-btn, input.sw, input.sw::after, .lrow, .drow { transition: none !important; }
+  .num-in, .big .ch, #view.view-in { animation: none !important; }
+  .btn:active, .icon-btn:active, .tabs button:active, .chips button:active, .seg label:active, .seg2 label:active, .lrow[data-go]:active, .drow:active { transform: none !important; }
+}
 
 @media (max-width: 1080px) {
   .ov, .daily2, .divs2, .trades2 { grid-template-columns: 1fr; }
