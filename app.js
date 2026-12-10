@@ -6,7 +6,7 @@
   const STORE_KEY = CFG.storeKey || "side_project_stock.v1";
   const SYNC_KEY = STORE_KEY + ".sync"; // 雲端同步的設定（repo、通行碼）只存在這台裝置
   const WEEKDAYS = "一二三四五六日";
-  const C = { ink: "#1F1D1A", muted: "#6B665F", line: "#E3DFD8", up: "#e53935", down: "#1e9e4a", neutral: "#8a8886" };
+  const C = { ink: "#1C1C1E", muted: "#8E8E93", line: "#E5E5EA", up: "#e53935", down: "#1e9e4a", neutral: "#8a8886" };
   const TRADE_COLUMNS = ["日期", "代號", "名稱", "買賣", "股數", "價格", "手續費", "交易稅", "備註"];
   const DIV_COLUMNS = ["日期", "代號", "實收金額", "備註"];
 
@@ -56,6 +56,7 @@
     filter: '<path d="M3 5h18M7 12h10M10 19h4"/>',
     left: '<path d="m15 18-6-6 6-6"/>',
     right: '<path d="m9 18 6-6-6-6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
     download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
@@ -100,7 +101,7 @@
   let db = loadDB();
   const ui = {
     tab: "overview", range: "全部", dailyRows: 20, dailySel: null, dailyPick: "",
-    pgSize: 50, pgNo: 1, fSym: [], fName: [], openFilter: null, editing: null, lastDeleted: null,
+    pgSize: 50, pgNo: 1, fSym: [], fName: [], openFilter: null, editing: null, lastDeleted: null, holdView: "cur",
     qa: { date: taipeiNow().date, symbol: "", side: "買", price: "", shares: "", fee: "" },
     qaMsg: null, qaConfirm: null, edConfirm: null, editMsg: null, editDone: null,
     divDraft: null, divMsg: null, setDraft: null, setMsg: null, backupMsg: null, loadedBucket: "",
@@ -259,26 +260,30 @@
     render();
   }
 
-  // ------------------------------------------------------------ 畫面骨架
-  const TABS = [["overview", "總覽", "chart"], ["hold", "持股明細", "briefcase"], ["daily", "每日損益", "calendar"],
-    ["trades", "交易紀錄", "list"], ["divs", "股利", "coins"], ["settings", "設定", "gear"]];
+  // ------------------------------------------------------------ 畫面骨架（2026/12 改版：iOS 灰白配色、大標題、膠囊導覽；股利併入「持股」）
+  const TABS = [["overview", "總覽", "chart"], ["hold", "持股", "briefcase"], ["daily", "每日", "calendar"],
+    ["trades", "交易", "list"], ["settings", "設定", "gear"]];
 
   function render() {
+    if (ui.tab === "divs") { ui.tab = "hold"; ui.holdView = "divs"; }
+    if (!TABS.some((t) => t[0] === ui.tab)) ui.tab = "overview";
+    const t = TABS.find((x) => x[0] === ui.tab);
     const top = $("#topbar");
-    top.innerHTML = `<div class="sync-line sync-status">${esc(syncStatusText())}</div>` + syncBar() + backupBar() +
-      `<nav class="tabs">${TABS.map(([k, t, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${icon(ic)}<span>${t}</span></button>`).join("")}<span id="sync-status" class="sync-status">${esc(syncStatusText())}</span></nav>`;
+    top.innerHTML = `<div class="tb"><div class="tb-l"><h2 class="pt">${t[1]}</h2><span class="pt-sub">${ui.tab === "overview" && result ? priceShort() : ""}</span></div>
+      <div class="tb-r"><nav class="tabs">${TABS.map(([k, n, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${icon(ic)}<span>${n}</span></button>`).join("")}</nav>
+      <span class="sync-status">${esc(syncStatusText())}</span></div></div>` + syncBar() + backupBar();
     bindSync(top);
     $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => {
       const changed = ui.tab !== b.dataset.tab;
       ui.tab = b.dataset.tab; ui.openFilter = null; render();
-      if (changed && isMobile()) window.scrollTo(0, 0); // 手機換分頁時回到最上面
+      if (changed) window.scrollTo(0, 0); // 換分頁時回到最上面
     }));
     const bb = $("#bb-download", top);
     if (bb) bb.addEventListener("click", downloadBackup);
     const view = $("#view");
     view.innerHTML = "";
     if (!result) { view.innerHTML = '<p class="caption">載入中…</p>'; return; }
-    ({ overview: renderOverview, hold: renderHold, daily: renderDaily, trades: renderTrades, divs: renderDivs, settings: renderSettings })[ui.tab](view);
+    ({ overview: renderOverview, hold: renderHold, daily: renderDaily, trades: renderTrades, settings: renderSettings })[ui.tab](view);
   }
 
   function backupBar() {
@@ -295,15 +300,15 @@
   const msgBox = (m) => (m ? `<div class="msg ${m[0]}">${esc(m[1])}</div>` : "");
 
   // ------------------------------------------------------------ 總覽
-  function priceStatus() {
+  function priceShort() {
     const p = result.priceInfo;
-    if (!p || !p.date) return "股價：還沒有資料";
+    if (!p || !p.date) return "還沒有股價資料";
+    const d = `${p.date.slice(5, 7)}/${p.date.slice(8)}（${WEEKDAYS[weekdayIdx(p.date)]}）`;
     if (p.intraday) {
       const t = intraday.time || "";
-      const kind = t >= "13:30:00" ? "收盤價" : "即時價";
-      return `股價更新時間：<b>${slash(p.date)} ${esc(t)}</b>　・　${kind}`;
+      return t >= "13:30:00" ? `${d}收盤價 13:30` : `${d}${esc(t.slice(0, 5))} 即時價`;
     }
-    return `股價更新時間：<b>${slash(p.date)} 13:30</b>　・　收盤價　・　下個交易日 09:00 開盤後自動更新`;
+    return `${d}收盤價 13:30`;
   }
 
   function allWarnings() {
@@ -354,11 +359,70 @@
   const plotCfg = () => (isMobile() ? { ...PLOT_CFG, scrollZoom: false, doubleClick: false } : PLOT_CFG);
   function mobileLayout(layout, heightM) {
     if (!isMobile()) return layout;
-    const out = { ...layout, height: heightM, dragmode: false, margin: { t: 36, b: 24, l: 52, r: 10 },
+    const out = { ...layout, height: heightM, dragmode: false, margin: { t: 36, b: 24, l: 66, r: 10 },
       legend: { ...(layout.legend || {}), y: 1.14, font: { size: 11 } } };
     for (const k of ["xaxis", "yaxis", "yaxis2"]) if (layout[k]) out[k] = { ...layout[k], fixedrange: true };
     if (out.xaxis) { delete out.xaxis.dtick; out.xaxis.nticks = 5; } // 手機上月份刻度太密，改成自動、最多約 5 個
     return out;
+  }
+
+  // 持股整理：目前持有（含扣預估賣出成本後的損益、報酬率）、已出清；依市值由大到小
+  function holdingRows() {
+    const s = db.settings;
+    const rows = result.holdings.map((h) => ({ ...h, 名稱: h["名稱"] || names[h["代號"]] || "" }));
+    const cur = rows.filter((h) => h["持股"] > 0).map((h) => {
+      const sell = E.estimatedSellCost(h["代號"], h["市值"], s);
+      const basis = h["市值"] - h["未實現損益"];
+      const pnl = h["未實現損益"] - sell;
+      return { ...h, sell, basis, pnl, pct: basis > 0 ? pnl / basis * 100 : null };
+    }).sort((a, b) => b["市值"] - a["市值"]);
+    const closed = rows.filter((h) => h["持股"] === 0).map((h) => {
+      let lastSell = "";
+      for (const t of result.trades) if (t.symbol === h["代號"] && t.side === "sell" && t.date > lastSell) lastSell = t.date;
+      return { ...h, lastSell };
+    }).sort((a, b) => (a.lastSell < b.lastSell ? 1 : -1));
+    const mvSum = cur.reduce((a, h) => a + h["市值"], 0);
+    return { cur, closed, mvSum };
+  }
+
+  // 「這天的錢從哪裡來」：各檔當日損益，中間一條線，賺的往右（紅）、賠的往左（綠）；limit 檔以外合併成「其他」
+  function contribRows(day, limit = 0, detail = false) {
+    if (day === result.daily[0].date) return '<p class="caption">這天是期初持股的起點，沒有前一天可以比較。</p>';
+    const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
+      .sort((a, b) => Math.abs(b.day_pnl) - Math.abs(a.day_pnl) || b.day_pnl - a.day_pnl);
+    if (!det.length) return '<p class="caption">這天沒有明細資料。</p>';
+    const kn = knownNames();
+    const top = limit && det.length > limit ? det.slice(0, limit) : det;
+    const rest = det.slice(top.length);
+    const mx = Math.max(...top.map((x) => Math.abs(x.day_pnl)), 1);
+    let h = top.map((x) => {
+      const v = x.day_pnl, w = 50 * Math.abs(v) / mx;
+      const prev = isNum(x.close) && isNum(x.close_chg) ? x.close - x.close_chg : NaN;
+      const pct = prev > 0 ? x.close_chg / prev * 100 : NaN;
+      const sub = detail ? `<small class="num">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}${isNum(pct) ? `　<span class="${cls(pct, 2)}">${signed(pct, 2)}%</span>` : ""}</small>` : "";
+      const bar = Math.abs(v) < 0.5 ? "" : `<i class="${v > 0 ? "pos" : "neg"}" style="${v > 0 ? "left" : "right"}:50%;width:${Math.max(w, 1.2).toFixed(1)}%"></i>`;
+      return `<div class="ct"><span class="ct-n"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}${sub}</span>
+        <div class="ct-bar">${bar}</div><span class="ct-v num ${cls(v)}">${signed(v)}</span></div>`;
+    }).join("");
+    if (rest.length) {
+      const s = rest.reduce((a, x) => a + x.day_pnl, 0);
+      h += `<div class="ct ct-rest"><span class="ct-n">其他 ${rest.length} 檔</span><div></div><span class="ct-v num ${cls(s)}">${signed(s)}</span></div>`;
+    }
+    return h;
+  }
+
+  // 最近 5 個交易日的迷你長條
+  function miniWeek() {
+    const d = result.daily, rows = d.slice(Math.max(1, d.length - 5));
+    if (!rows.length) return "";
+    const mx = Math.max(...rows.map((x) => Math.abs(x["當日損益"])), 1);
+    return `<div class="wk">${rows.map((x) => { const v = x["當日損益"];
+      return `<i class="${cls(v) === "up" ? "pos" : cls(v) === "down" ? "neg" : "nil"}" style="height:${Math.max(3, 36 * Math.abs(v) / mx).toFixed(0)}px" title="${slash(x.date)} ${signed(v)}"></i>`; }).join("")}</div>`;
+  }
+
+  function divThisYear() {
+    const y = taipeiNow().date.slice(0, 4);
+    return (result.divLog || []).filter((x) => String(x["日期"]).slice(0, 4) === y).reduce((a, x) => a + (Number(x["實收(估)"]) || 0), 0);
   }
 
   function renderOverview(el) {
@@ -380,40 +444,54 @@
     const periodPnl = view[view.length - 1]["總損益"] - base;
     const mvStart = before.length ? before[before.length - 1]["市值"] : view[0]["市值"];
     const mvNow = view[view.length - 1]["市值"];
+    const { cur, mvSum } = holdingRows();
+    const isToday = end === taipeiNow().date;
+    const holdList = cur.length ? cur.map((h) => `<div class="lrow" data-go="hold"><div class="t"><b>${esc(h["名稱"] || h["代號"])}</b>
+        <small class="num">${esc(h["代號"])}・市值 ${fmt(h["市值"])}</small></div>
+        <div class="v num"><small>報酬</small><b class="${cls(h.pct, 2)}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</b></div></div>`).join("")
+      : '<p class="caption">目前沒有持股。</p>';
 
-    el.innerHTML = `
-      <div class="price-bar"><span>${priceStatus()}</span></div>
-
-      ${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
-      <div class="hero"><div class="k">當日損益　${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</div>
-        <div class="v num" style="color:${colorOf(dayPnl)}">${signed(dayPnl)}</div>
-        ${dayPct === null ? "" : `<div class="s" style="color:${colorOf(dayPct, 2)}">${signed(dayPct, 2)}%</div>`}</div>
-      <div class="stats">
-        <div><div class="k">總損益</div><div class="v" style="color:${colorOf(last["總損益"])}">${signed(last["總損益"])}</div></div>
-        <div><div class="k">報酬（扣賣出成本）</div><div class="v" style="color:${colorOf(last["未實現損益"])}">${signed(last["未實現損益"])}</div></div>
-        <div><div class="k">已實現損益（含股利）</div><div class="v" style="color:${colorOf(last["已實現損益"])}">${signed(last["已實現損益"])}</div></div>
-        <div><div class="k">目前市值</div><div class="v">${fmt(last["市值"])}</div></div>
-      </div>
-      <p class="caption">總損益、報酬已扣除預估賣出成本 ${fmt(last["預估賣出成本"])} 元（手續費 0.1425% ＋ 交易稅），算法同元大 app 庫存頁的「不含息報酬」。</p>
-      <div class="chart-head"><h3>損益走勢</h3>
-        <div class="ranges">${Object.keys(ranges).map((k) => `<button data-range="${k}" class="${ui.range === k ? "on" : ""}">${k}</button>`).join("")}</div></div>
-      <p class="line-strong">目前市值：${fmt(mvNow)} 元　<span style="color:${colorOf(mvNow - mvStart)};font-weight:400">（區間 ${signed(mvNow - mvStart)}）</span></p>
-      <div id="chart-mv" class="chart"></div>
-      <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p>
-      <p class="line-strong">區間損益：<span style="color:${colorOf(periodPnl)}">${signed(periodPnl)} 元</span></p>
-      <div id="chart-pnl" class="chart"></div>
-      <p class="caption">累計手續費 ${fmt(last["累計手續費"])} 元 ・ 累計交易稅 ${fmt(last["累計交易稅"])} 元 ・ 股價來源：收盤價和除權息用 FinMind（資料來自證交所、櫃買中心），即時價用鉅亨網</p>`;
+    el.innerHTML = `${allWarnings().map((w) => `<div class="msg warn">${esc(w)}</div>`).join("")}
+      <div class="ov"><div class="ov-l">
+        <section class="card hero2 o1"><div class="h-l"><span>當日損益</span><span>${end.slice(5, 7)}/${end.slice(8)}（${WEEKDAYS[weekdayIdx(end)]}）</span></div>
+          <div class="h-row"><div><div class="big num ${cls(dayPnl)}">${signed(dayPnl)}</div>
+            ${dayPct === null ? "" : `<div class="pc num ${cls(dayPct, 2)}">${signed(dayPct, 2)}%</div>`}</div>
+            <div class="wk-box"><small>最近 5 天</small>${miniWeek()}</div></div>
+          <div class="who"><small>${isToday ? "今天" : "這天"}的錢從哪裡來</small>${contribRows(end, 5)}</div></section>
+        <section class="card o3"><div class="card-h"><b>持股</b><span>依市值・共 ${cur.length} 檔</span></div><div class="llist">${holdList}</div></section>
+      </div><div class="ov-r">
+        <div class="stats3 o2">
+          <div class="card stat"><small>總損益</small><b class="num ${cls(last["總損益"])}">${signed(last["總損益"])}</b>
+            <i class="num">報酬（扣賣出成本）<span class="${cls(last["未實現損益"])}">${signed(last["未實現損益"])}</span></i></div>
+          <div class="card stat"><small>目前市值</small><b class="num">${fmt(last["市值"])}</b><i class="num">持股成本 ${fmt(last["持股成本"])}</i></div>
+          <div class="card stat"><small>已實現（含股利）</small><b class="num ${cls(last["已實現損益"])}">${signed(last["已實現損益"])}</b>
+            <i class="num">今年股利 ${fmt(divThisYear())}</i></div>
+        </div>
+        <section class="card o4"><div class="card-h"><b>目前市值</b>
+          <div class="chips sm">${Object.keys(ranges).map((k) => `<button data-range="${k}" class="${ui.range === k ? "on" : ""}">${k}</button>`).join("")}</div></div>
+          <div class="kv num">${fmt(mvNow)} 元<span class="${cls(mvNow - mvStart)}">區間 ${signed(mvNow - mvStart)}</span></div>
+          <div id="chart-mv" class="chart"></div>
+          <p class="caption">市值會因為股價漲跌而變動，也會因為買進或賣出而變動；灰色虛線是持股成本，市值線在虛線上方代表目前帳面是賺的。</p></section>
+        <section class="card o5"><div class="card-h"><b>區間損益</b><span class="big2 num ${cls(periodPnl)}">${signed(periodPnl)} 元</span></div>
+          <div id="chart-pnl" class="chart"></div></section>
+        <p class="caption o6">總損益、報酬已扣除預估賣出成本 ${fmt(last["預估賣出成本"])} 元（手續費 0.1425% ＋ 交易稅），算法同元大 app 庫存頁的「不含息報酬」。
+          累計手續費 ${fmt(last["累計手續費"])} 元・累計交易稅 ${fmt(last["累計交易稅"])} 元・股價來源：收盤價和除權息用 FinMind（資料來自證交所、櫃買中心），即時價用鉅亨網。</p>
+      </div></div>`;
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
+    $$("[data-go]", el).forEach((r) => r.addEventListener("click", () => { ui.tab = r.dataset.go; ui.holdView = "cur"; render(); window.scrollTo(0, 0); }));
 
     const xs = view.map((d) => d.date);
+    // 月份刻度：區間越長，間隔越大，避免擠在一起
+    const spanM = xs.length ? (toUTC(xs[xs.length - 1]) - toUTC(xs[0])) / (30.4 * 86400000) : 0;
+    const tick = { dtick: spanM > 24 ? "M6" : spanM > 12 ? "M3" : spanM > 6 ? "M2" : "M1" };
     const mv = view.map((d) => d["市值"]);
     Plotly.newPlot($("#chart-mv", el), [
-      { type: "scatter", x: xs, y: mv, name: "市值", line: { color: C.ink, width: 2 }, fill: "tozeroy", fillcolor: "rgba(31,29,26,.06)",
+      { type: "scatter", x: xs, y: mv, name: "市值", line: { color: C.ink, width: 2 }, fill: "tozeroy", fillcolor: "rgba(28,28,30,.05)",
         hovertemplate: "%{x|%Y-%m-%d}<br>市值 %{y:,.0f}<extra></extra>" },
       { type: "scatter", x: xs, y: view.map((d) => d["持股成本"]), name: "持股成本", line: { color: C.muted, width: 1, dash: "dot" },
         hovertemplate: "持股成本 %{y:,.0f}<extra></extra>" },
       ...peakTrace(xs, mv, C.ink, false),
-    ], mobileLayout({ ...baseLayout(380), xaxis: xAxis(), yaxis: axis({ tickformat: ",.0f", range: [0, Math.max(...mv) * 1.12] }) }, 320), plotCfg());
+    ], mobileLayout({ ...baseLayout(340), xaxis: xAxis(tick), yaxis: axis({ tickformat: ",.0f", range: [0, Math.max(...mv) * 1.12] }) }, 300), plotCfg());
 
     const tot = view.map((d) => d["總損益"]), unr = view.map((d) => d["未實現損益"]), dp = view.map((d) => d["當日損益"]);
     const all = [...tot, ...unr];
@@ -434,50 +512,49 @@
       ...peakTrace(xs, tot, C.ink, true, { xaxis: "x", yaxis: "y" }),
       { type: "bar", x: xs, y: dp, name: "當日損益", marker: { color: dp.map((v) => colorOf(v)) }, xaxis: "x", yaxis: "y2",
         hovertemplate: "%{x|%Y-%m-%d}<br>當日 %{y:+,.0f}<extra></extra>" },
-    ], mobileLayout({ ...baseLayout(560), legend: { orientation: "h", y: 1.05 }, xaxis: xAxis({ anchor: "y2" }), yaxis: y1,
+    ], mobileLayout({ ...baseLayout(480), legend: { orientation: "h", y: 1.06 }, xaxis: xAxis({ anchor: "y2", ...tick }), yaxis: y1,
       yaxis2: axis({ domain: [0, 0.28], tickformat: ",.0f" }),
       shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 0, y1: 0, line: { color: C.muted, width: 1 } }] }, 470), plotCfg());
   }
 
-  // ------------------------------------------------------------ 持股明細
+  // ------------------------------------------------------------ 持股（持有中／已出清／股利）
   function renderHold(el) {
-    if (!result.holdings.length) { el.innerHTML = '<div class="msg info">尚無資料。</div>'; return; }
-    const s = db.settings;
-    const rows = result.holdings.map((h) => ({ ...h, 名稱: h["名稱"] || names[h["代號"]] || "" }));
-    const cur = rows.filter((h) => h["持股"] > 0).map((h) => {
-      const sell = E.estimatedSellCost(h["代號"], h["市值"], s);
-      const basis = h["市值"] - h["未實現損益"];
-      const pnl = h["未實現損益"] - sell;
-      return { ...h, sell, pnl, pct: basis > 0 ? pnl / basis * 100 : null };
-    });
-    const closed = rows.filter((h) => h["持股"] === 0);
+    const mobile = isMobile();
+    let view = ui.holdView || "cur";
+    if (!mobile && view === "closed") view = "cur"; // 電腦版：已出清直接列在下面
+    const { cur, closed, mvSum } = holdingRows();
+    const chipList = mobile ? [["cur", `持有中 ${cur.length}`], ["closed", `已出清 ${closed.length}`], ["divs", "股利"]]
+      : [["cur", `持股 ${cur.length}`], ["divs", "股利"]];
+    let h = `<div class="chips hv">${chipList.map(([k, t]) => `<button data-hv="${k}" class="${view === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
+    const bindHv = () => $$("[data-hv]", el).forEach((b) => b.addEventListener("click", () => { ui.holdView = b.dataset.hv; render(); }));
+    if (view === "divs") { el.innerHTML = h + '<div id="divs-box"></div>'; bindHv(); renderDivs($("#divs-box", el)); return; }
+    if (!result.holdings.length) { el.innerHTML = h + '<div class="msg info">尚無資料。</div>'; bindHv(); return; }
     const n = (v, d) => (isNum(v) ? fmt(v, d) : "-");
-    const cards = `<div class="only-m hcards">${cur.map((h) => `<div class="hcard">
-        <div class="hc-top"><div><div class="hc-name">${esc(h["名稱"] || h["代號"])}</div><div class="hc-sub">${esc(h["代號"])}・${fmt(h["持股"])} 股</div></div>
-          <div class="hc-pnl"><div class="${cls(h.pnl)}">${signed(h.pnl)}</div><div class="hc-sub ${cls(h.pct, 2)}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</div></div></div>
-        <div class="hc-grid num">
-          <div><span>市值</span><b>${fmt(h["市值"])}</b></div>
-          <div><span>今日損益</span><b class="${cls(h["今日損益"])}">${signed(h["今日損益"])}</b></div>
-          <div><span>收盤價</span><b>${n(h["收盤價"], 2)} <small class="${cls(h["今日漲跌"], 2)}">${isNum(h["今日漲跌"]) ? signed(h["今日漲跌"], 2) : ""}</small></b></div>
-          <div><span>平均成本</span><b>${n(h["平均成本"], 2)}</b></div>
-          <div><span>已實現（含股利）</span><b class="${cls(h["已實現損益(含股利)"])}">${signed(h["已實現損益(含股利)"])}</b></div>
-          <div><span>預估賣出成本</span><b>${fmt(h.sell)}</b></div>
-        </div></div>`).join("")}</div>`;
-    const closedM = `<div class="only-m clist">${closed.map((h) => `<div class="crow"><div><b>${esc(h["名稱"] || h["代號"])}</b> <span class="hc-sub">${esc(h["代號"])}</span>
-        ${h["累計股利"] ? `<div class="hc-sub">累計股利 ${fmt(h["累計股利"])}</div>` : ""}</div><div class="num">${cell(h["已實現損益(含股利)"])}</div></div>`).join("")}</div>`;
-    el.innerHTML = `<h3>目前持股</h3>${cards}<div class="tscroll only-d"><table class="grid num"><thead><tr>
-      <th class="l">代號</th><th class="l">名稱</th><th>持股</th><th>平均成本</th><th>收盤價</th><th>今日漲跌</th><th>今日損益</th>
-      <th>市值</th><th>預估賣出成本</th><th>損益（扣賣出成本）</th><th>報酬率%</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
-      ${cur.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${fmt(h["持股"])}</td>
-        <td>${n(h["平均成本"], 2)}</td><td>${n(h["收盤價"], 2)}</td><td>${isNum(h["今日漲跌"]) ? cell(h["今日漲跌"], 2) : "-"}</td>
-        <td>${cell(h["今日損益"])}</td><td>${fmt(h["市值"])}</td><td>${fmt(h.sell)}</td><td>${cell(h.pnl)}</td>
-        <td>${isNum(h.pct) ? cell(h.pct, 2) : "-"}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
-      </tbody></table></div>
-      <p class="caption"><span class="only-m">右上角的損益、報酬率已扣除預估賣出成本。</span><span class="only-d">「損益（扣賣出成本）」「報酬率%」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</span></p>
-      ${closed.length ? `<h3>已出清</h3>${closedM}<div class="tscroll only-d"><table class="grid num" style="width:auto;min-width:50%"><thead><tr>
-        <th class="l">代號</th><th class="l">名稱</th><th>已實現損益(含股利)</th><th>累計股利</th></tr></thead><tbody>
-        ${closed.map((h) => `<tr><td class="l">${esc(h["代號"])}</td><td class="l">${esc(h["名稱"])}</td><td>${cell(h["已實現損益(含股利)"])}</td><td>${fmt(h["累計股利"])}</td></tr>`).join("")}
-        </tbody></table></div>` : ""}`;
+    if (view === "cur") {
+      const unr = cur.reduce((a, x) => a + x.pnl, 0), cost = cur.reduce((a, x) => a + x.basis, 0);
+      const today = cur.reduce((a, x) => a + (Number(x["今日損益"]) || 0), 0);
+      h += `<section class="card hero2 hsum"><div class="h-l"><span>未實現損益</span><span>扣預估賣出成本</span></div>
+        <div class="big num ${cls(unr)}">${signed(unr)}</div>
+        <div class="hs-sub num">成本 ${fmt(cost)}・市值 ${fmt(mvSum)}・今日 <span class="${cls(today)}">${signed(today)}</span></div></section>
+        <div class="hgrid">${cur.map((x) => { const w = mvSum > 0 ? x["市值"] / mvSum * 100 : 0;
+          return `<div class="card hc2"><div class="top"><h4>${esc(x["名稱"] || x["代號"])}<small class="num">${esc(x["代號"])}・${fmt(x["持股"])} 股</small></h4>
+            <span class="num muted">市值 ${fmt(x["市值"])}</span></div>
+            <div class="m"><div><small>今日貢獻</small><b class="num ${cls(x["今日損益"])}">${signed(x["今日損益"])}</b></div>
+              <div><small>累積報酬（扣賣出成本）</small><b class="num ${cls(x.pnl)}">${signed(x.pnl)} <em>${isNum(x.pct) ? signed(x.pct, 2) + "%" : ""}</em></b></div></div>
+            <div class="track"><i style="width:${w.toFixed(1)}%"></i></div>
+            <div class="hf num"><span>占總市值 ${w.toFixed(1)}%</span><span>收盤 ${n(x["收盤價"], 2)} <span class="${cls(x["今日漲跌"], 2)}">${isNum(x["今日漲跌"]) ? signed(x["今日漲跌"], 2) : ""}</span>・均價 ${n(x["平均成本"], 2)}</span></div>
+            <div class="hf num"><span>已實現（含股利）<span class="${cls(x["已實現損益(含股利)"])}">${signed(x["已實現損益(含股利)"])}</span></span><span>預估賣出成本 ${fmt(x.sell)}</span></div></div>`; }).join("")}</div>
+        <p class="caption">「累積報酬」已扣除以收盤價全部賣出的預估手續費（原價 0.1425%）＋交易稅，算法與元大 app 庫存頁相同。請對照 app 的庫存股數，確認紀錄沒有漏記。</p>`;
+    }
+    if ((view === "closed" || !mobile) && closed.length) {
+      const sum = closed.reduce((a, x) => a + x["已實現損益(含股利)"], 0);
+      h += `<section class="card"><div class="card-h"><b>已出清</b><span class="num">${closed.length} 檔・已實現 <span class="${cls(sum)}">${signed(sum)}</span></span></div>
+        <div class="llist cols">${closed.map((x) => `<div class="lrow"><div class="t"><b>${esc(x["名稱"] || x["代號"])}</b>
+          <small class="num">${esc(x["代號"])}${x.lastSell ? `・最後賣出 ${slash(x.lastSell)}` : ""}${x["累計股利"] ? `・股利 ${fmt(x["累計股利"])}` : ""}</small></div>
+          <div class="v num"><small>已實現</small><b class="${cls(x["已實現損益(含股利)"])}">${signed(x["已實現損益(含股利)"])}</b></div></div>`).join("")}</div></section>`;
+    } else if (view === "closed") h += '<p class="caption">還沒有已出清的股票。</p>';
+    el.innerHTML = h;
+    bindHv();
   }
 
   // ------------------------------------------------------------ 每日損益
@@ -504,71 +581,49 @@
     } else {
       const k = Math.min(ui.dailyRows, dd.length);
       shown = dd.slice(0, k);
-      foot = `<p class="caption">最近 ${k} 個交易日（共 ${dd.length} 個）。點任一列，${isMobile() ? "下方展開" : "右邊顯示"}當天各股損益。當日漲跌% = 當日損益 ÷ 前一個交易日的市值。</p>
-        ${k < dd.length ? '<button class="btn" id="more">再顯示 20 天</button>' : ""}`;
+      foot = `${k < dd.length ? '<button class="btn wide" id="more">再顯示 20 天</button>' : ""}
+        <p class="caption">最近 ${k} 個交易日（共 ${dd.length} 個）。點任一天，${isMobile() ? "下方展開" : "右邊顯示"}當天是哪幾檔讓你賺／賠。當日漲跌% = 當日損益 ÷ 前一個交易日的市值。</p>`;
     }
     let sel = ui.dailySel;
     if (!shown.some((r) => r.date === sel)) sel = shown.length ? shown[0].date : null;
     const mobile = isMobile();
     const open = mobile ? (ui.dailyClosed ? null : sel) : sel;
-
-    el.innerHTML = `<h3>每日損益</h3><div class="daily-layout"><div>
-      <div class="daily-search"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick)}"></label>
+    const y = today.slice(0, 4);
+    const dlabel = (ds) => (ds.slice(0, 4) === y ? ds.slice(5).replace("-", "/") : slash(ds));
+    el.innerHTML = `<div class="daily2"><div>
+      <div class="dsearch"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick)}"></label>
         <button class="btn" id="dclear" ${ui.dailyPick ? "" : "disabled"}>清除日期</button></div>
       ${note ? `<div class="msg warn">${esc(note)}</div>` : ""}
-      <table class="grid days num"><thead><tr><th>日期</th><th>當日損益</th><th>當日漲跌%</th></tr></thead><tbody>
-      ${shown.map((r) => `<tr class="pick ${r.date === sel ? "on" : ""}" data-day="${r.date}"><td>${dayLabel(r.date)}</td>
-        <td>${r.pnl === null ? '<span class="zero">-</span>' : cell(r.pnl)}</td>
-        <td>${r.pct === null ? '<span class="zero">-</span>' : `<span class="${cls(r.pct, 2)}">${signed(r.pct, 2)}%</span>`}</td></tr>
-        ${mobile && r.date === open ? dayDetailRowsMobile(r.date) : ""}`).join("")}
-      </tbody></table>${foot}</div>${mobile ? "" : '<div id="ddetail"></div>'}</div>`;
+      <section class="card dlist">${shown.map((r) => `<div class="drow ${r.date === sel ? "on" : ""}" data-day="${r.date}">
+        <span class="d"><b class="num">${dlabel(r.date)}</b><small>週${WEEKDAYS[weekdayIdx(r.date)]}</small></span>
+        <span class="p num ${r.pct === null ? "zero" : cls(r.pct, 2)}">${r.pct === null ? "-" : signed(r.pct, 2) + "%"}</span>
+        <span class="v num ${r.pnl === null ? "zero" : cls(r.pnl)}">${r.pnl === null ? "-" : signed(r.pnl)}</span>${icon(mobile && r.date === open ? "down" : "right")}</div>
+        ${mobile && r.date === open ? `<div class="dexp">${contribRows(r.date, 0, true)}</div>` : ""}`).join("")}</section>${foot}</div>
+      ${mobile ? "" : '<section class="card hero2 dsel" id="ddetail"></section>'}</div>`;
     $("#dpick", el).addEventListener("change", (e) => { ui.dailyPick = e.target.value; ui.dailySel = null; render(); });
     $("#dclear", el).addEventListener("click", () => { ui.dailyPick = ""; render(); });
     const more = $("#more", el);
     if (more) more.addEventListener("click", () => { ui.dailyRows += 20; render(); });
-    $$("tr[data-day]", el).forEach((tr) => tr.addEventListener("click", () => {
+    $$(".drow[data-day]", el).forEach((tr) => tr.addEventListener("click", () => {
       // 手機：再點一次已展開的那一天就收起來
       ui.dailyClosed = mobile && tr.dataset.day === open;
       ui.dailySel = tr.dataset.day; render();
     }));
-    if (!mobile && sel) renderDayDetail($("#ddetail", el), sel);
+    if (!mobile && sel) renderDayDetail($("#ddetail", el), sel, dd.find((r) => r.date === sel));
   }
 
-  // 手機：當天各股明細直接接在那一天下面，用同一個表格的欄位（線才會對齊）：
-  // 名稱（下面小字是收盤價）｜當日損益｜當日漲跌%（下面小字是漲跌幾元）
-  function dayDetailRowsMobile(day) {
-    if (day === result.daily[0].date) return '<tr class="sub"><td colspan="3" class="l">這天是期初持股的起點，沒有前一天可以比較。</td></tr>';
-    const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
-      .sort((a, b) => b.day_pnl - a.day_pnl);
-    if (!det.length) return '<tr class="sub"><td colspan="3" class="l">沒有明細資料。</td></tr>';
-    const kn = knownNames();
-    const total = det.reduce((a, x) => a + x.day_pnl, 0);
-    return det.map((x) => {
-      const prev = isNum(x.close) && isNum(x.close_chg) ? x.close - x.close_chg : NaN;
-      const pct = prev > 0 ? x.close_chg / prev * 100 : NaN;
-      return `<tr class="sub"><td class="l"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}
-        <div class="hc-sub">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}</div></td>
-        <td>${cell(x.day_pnl)}</td>
-        <td>${isNum(pct) ? `<span class="${cls(pct, 2)}">${signed(pct, 2)}%</span>` : "-"}<div class="hc-sub">${isNum(x.close_chg) ? signed(x.close_chg, 2) : ""}</div></td></tr>`;
-    }).join("") + `<tr class="sub total"><td class="l">合計</td><td>${cell(total)}</td><td></td></tr>`;
-  }
-
-  function renderDayDetail(el, day, compact) {
-    let h = compact ? "" : `<h4>${dayLabel(day)} 各股損益</h4>`;
+  // 電腦版：右邊顯示選中那天（大數字＋各檔貢獻＋明細表）
+  function renderDayDetail(el, day, row) {
+    let h = `<div class="h-l"><span>${dayLabel(day)} 當日損益</span><span></span></div>`;
+    if (row && row.pnl !== null) h += `<div class="big num ${cls(row.pnl)}">${signed(row.pnl)}</div>${row.pct === null ? "" : `<div class="pc num ${cls(row.pct, 2)}">${signed(row.pct, 2)}%</div>`}`;
     if (day === result.daily[0].date) { el.innerHTML = h + '<p class="caption">這天是期初持股的起點，沒有前一天可以比較，所以沒有當日損益。</p>'; return; }
     const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
       .sort((a, b) => b.day_pnl - a.day_pnl);
     if (!det.length) { el.innerHTML = h + '<p class="caption">沒有明細資料。</p>'; return; }
     const kn = knownNames();
     const total = det.reduce((a, x) => a + x.day_pnl, 0);
-    if (compact) { // 手機：名稱下面小字顯示收盤價，欄位只留漲跌和當日損益
-      el.innerHTML = `<table class="ddm num"><tbody>${det.map((x) => `<tr><td class="l"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}
-          <div class="hc-sub">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}</div></td>
-        <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td></tr>`).join("")}
-        <tr class="total"><td class="l">合計</td><td></td><td>${cell(total)}</td></tr></tbody></table>`;
-      return;
-    }
-    el.innerHTML = h + `<table class="grid num"><thead><tr><th class="l">名稱</th><th>收盤價</th><th>漲跌</th><th>當日損益</th><th class="l">備註</th></tr></thead><tbody>
+    el.innerHTML = h + `<div class="who"><small>這天的錢從哪裡來</small>${contribRows(day, 0)}</div>
+      <table class="dtbl num"><thead><tr><th class="l">名稱</th><th>收盤價</th><th>漲跌</th><th>當日損益</th><th class="l">備註</th></tr></thead><tbody>
       ${det.map((x) => `<tr><td class="l">${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</td><td>${isNum(x.close) ? fmt(x.close, 2) : "-"}</td>
         <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td><td class="l">${x.sold ? "賣出" : ""}</td></tr>`).join("")}
       <tr class="total"><td class="l">合計</td><td></td><td></td><td>${cell(total)}</td><td></td></tr></tbody></table>
@@ -635,28 +690,28 @@
     const recentOpts = db.recent.map((c) => `<option value="${esc(c)}">${esc(c)}  ${esc(lookupName(c))}</option>`).join("");
     const code = (q.symbol || "").trim().toUpperCase();
     const nameDisplay = code ? lookupName(code) || "查無此代號" : "";
-    el.innerHTML = `<h3>新增交易</h3><div class="quickadd">
+    el.innerHTML = `<div class="trades2"><section class="card quickadd"><div class="card-h"><b>新增交易</b></div>
+      <div class="seg side"><label class="buy ${q.side === "買" ? "on" : ""}"><input type="radio" name="qa-side" value="買" ${q.side === "買" ? "checked" : ""}>買進</label>
+        <label class="sell ${q.side === "賣" ? "on" : ""}"><input type="radio" name="qa-side" value="賣" ${q.side === "賣" ? "checked" : ""}>賣出</label></div>
       <div class="form-grid qa1">
         <label class="f">日期<input type="date" id="qa-date" value="${esc(q.date)}"></label>
         <label class="f">代號<input id="qa-symbol" list="recent-list" autocomplete="off" placeholder="${isMobile() ? "例如 2330" : "輸入代號，或點選最近搜尋"}" value="${esc(q.symbol)}">
           <datalist id="recent-list">${recentOpts}</datalist></label>
-        <label class="f">名稱<input id="qa-name" readonly tabindex="-1" value="${esc(nameDisplay)}"></label>
-        <div class="f"><span style="font-size:.88rem">買賣</span><div class="radio">
-          <label><input type="radio" name="qa-side" value="買" ${q.side === "買" ? "checked" : ""}>買</label>
-          <label><input type="radio" name="qa-side" value="賣" ${q.side === "賣" ? "checked" : ""}>賣</label></div></div>
+        <label class="f">名稱（自動帶出）<input id="qa-name" readonly tabindex="-1" value="${esc(nameDisplay)}"></label>
       </div>
       <div class="form-grid qa2">
         <label class="f">成交價<input type="number" id="qa-price" min="0" step="0.01" placeholder="例如 1450.00" value="${esc(q.price)}"></label>
         <label class="f">股數（1 張 = 1000 股）<input type="number" id="qa-shares" min="1" step="1" placeholder="例如 1000" value="${esc(q.shares)}"></label>
         <label class="f">手續費（留空自動計算）<input id="qa-fee" value="${esc(q.fee)}"></label>
       </div>
-      <div style="margin-top:1rem"><button class="btn primary" id="qa-add">${icon("plus")}新增這筆交易</button></div>
-      ${msgBox(ui.qaMsg)}</div>
-      <div id="all-trades"></div>`;
+      <div class="qa-go"><button class="btn primary wide" id="qa-add">${icon("plus")}新增這筆交易</button></div>
+      ${msgBox(ui.qaMsg)}</section>
+      <section class="card"><div id="all-trades"></div></section></div>`;
     ui.qaMsg = null;
     const bind = (id, key) => $(id, el).addEventListener("input", (e) => { q[key] = e.target.value; });
     bind("#qa-date", "date"); bind("#qa-price", "price"); bind("#qa-shares", "shares"); bind("#qa-fee", "fee");
-    $$('input[name="qa-side"]', el).forEach((r) => r.addEventListener("change", (e) => { q.side = e.target.value; }));
+    $$('input[name="qa-side"]', el).forEach((r) => r.addEventListener("change", (e) => { q.side = e.target.value;
+      $$(".seg.side label", el).forEach((l) => l.classList.toggle("on", l.contains(e.target))); }));
     const symEl = $("#qa-symbol", el);
     const onSym = () => {
       const raw = symEl.value.trim();
@@ -675,7 +730,7 @@
   function renderAllTrades(el) {
     const kn = knownNames();
     const valid = db.trades.map((r, i) => ({ r, i })).filter(({ r }) => !TRADE_COLUMNS.every((k) => E.isBlank(r[k])));
-    let h = "<h3>全部交易</h3>";
+    let h = "<div class=\"card-h\"><b>全部交易</b></div>";
     if (ui.lastDeleted) {
       const d = ui.lastDeleted;
       h += `<div class="msg info"><div class="row"><span>已刪除：${esc(d["日期"])} ${esc(d["買賣"])} ${esc(d["代號"])} ${fmt(E.toNumber(d["股數"]))} 股 @ ${esc(d["價格"])}</span>
@@ -848,27 +903,47 @@
     recompute();
   }
 
-  // ------------------------------------------------------------ 股利
+  // ------------------------------------------------------------ 股利（在「持股」分頁裡切換）
   function renderDivs(el) {
     if (!ui.divDraft) ui.divDraft = db.dividends.map((r) => ({ ...r }));
     const rows = ui.divDraft;
-    el.innerHTML = `<h3>手動股利紀錄</h3><div class="tscroll"><table class="grid divs" style="max-width:820px"><thead><tr><th>日期</th><th>代號</th><th>實收金額</th><th>備註</th><th>刪除</th></tr></thead><tbody>
-      ${rows.map((r, k) => `<tr><td><input type="date" data-dv="${k}" data-k="日期" value="${esc(E.normDate(r["日期"]) || "")}"></td>
-        <td><input data-dv="${k}" data-k="代號" value="${esc(r["代號"])}"></td>
-        <td><input type="number" min="0" step="1" data-dv="${k}" data-k="實收金額" value="${esc(r["實收金額"])}"></td>
-        <td><input data-dv="${k}" data-k="備註" value="${esc(r["備註"])}"></td>
-        <td class="c"><button class="icon-btn" data-dvdel="${k}" title="刪除這列">${icon("trash")}</button></td></tr>`).join("")}
-      ${rows.length ? "" : '<tr><td colspan="5" class="c" style="color:var(--muted)">沒有手動股利紀錄</td></tr>'}
-      </tbody></table></div>
-      <div style="display:flex;gap:.6rem;margin:.8rem 0"><button class="btn" id="dv-add">${icon("plus")}新增一列</button>
-        <button class="btn primary" id="dv-save">${icon("save")}儲存股利紀錄</button></div>${msgBox(ui.divMsg)}
-      ${result.divLog.length ? `<h3>已計入的股利</h3><div class="tscroll"><table class="grid num" style="max-width:820px"><thead><tr>
-        <th>日期</th><th>代號</th><th class="hide-m">每股</th><th class="hide-m">持股</th><th>實收(估)</th><th>來源</th></tr></thead><tbody>
-        ${result.divLog.slice().reverse().map((x) => `<tr><td class="l">${x["日期"]}</td><td class="l">${esc(x["代號"])}</td><td class="hide-m">${x["每股"] === null ? "-" : x["每股"]}</td>
-          <td class="hide-m">${x["持股"] === null ? "-" : fmt(x["持股"])}</td><td>${fmt(x["實收(估)"])}</td><td class="c">${x["來源"]}</td></tr>`).join("")}
-        </tbody></table></div>` : ""}
-      <p class="caption" style="margin-top:1.4rem">預設會依證交所、櫃買中心的除息資料 × 你的持股自動估算現金股利（扣匯費 10 元、單筆滿 2 萬扣二代健保 2.11%），記在除息日。<br>
-        如果某檔股票你想用實際入帳金額，在上面的「手動股利紀錄」新增即可；只要該代號有手動紀錄，該代號就不再自動估算。</p>`;
+    const kn = knownNames();
+    const log = result.divLog.slice().reverse();
+    const now = taipeiNow().date, y = now.slice(0, 4);
+    const yearLog = log.filter((x) => String(x["日期"]).slice(0, 4) === y);
+    const yearSum = divThisYear();
+    const months = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(+now.slice(0, 4), +now.slice(5, 7) - 1 - i, 1));
+      const ym = d.toISOString().slice(0, 7);
+      months.push([ym, `${+ym.slice(5)}月`, log.filter((x) => String(x["日期"]).slice(0, 7) === ym).reduce((a, x) => a + (Number(x["實收(估)"]) || 0), 0)]);
+    }
+    const mx = Math.max(...months.map((m) => m[2]), 1);
+    const nm = (c) => esc(names[c] || kn[c] || "");
+    el.innerHTML = `<div class="divs2"><div class="dv-l">
+      <section class="card hero2"><div class="h-l"><span>今年已領股利</span><span>扣匯費、二代健保（估算）</span></div>
+        <div class="big num ${cls(yearSum)}">${signed(yearSum)}</div>
+        <div class="hs-sub">今年共 ${yearLog.length} 筆${yearLog.length ? `・最近一筆 ${slash(String(yearLog[0]["日期"]).slice(5))} ${nm(yearLog[0]["代號"]) || esc(yearLog[0]["代號"])}` : ""}</div>
+        <div class="mbars">${months.map(([, m, v]) => `<div title="${m} ${fmt(v)}"><i class="${v > 0 ? "" : "nil"}" style="height:${v > 0 ? Math.max(4, 50 * v / mx).toFixed(0) : 2}px"></i>${m}</div>`).join("")}</div></section>
+      <section class="card"><div class="card-h"><b>手動股利紀錄</b><span>${rows.length} 筆</span></div>
+        <div class="tscroll"><table class="grid divs"><thead><tr><th>日期</th><th>代號</th><th>實收金額</th><th>備註</th><th>刪除</th></tr></thead><tbody>
+        ${rows.map((r, k) => `<tr><td><input type="date" data-dv="${k}" data-k="日期" value="${esc(E.normDate(r["日期"]) || "")}"></td>
+          <td><input data-dv="${k}" data-k="代號" value="${esc(r["代號"])}"></td>
+          <td><input type="number" min="0" step="1" data-dv="${k}" data-k="實收金額" value="${esc(r["實收金額"])}"></td>
+          <td><input data-dv="${k}" data-k="備註" value="${esc(r["備註"])}"></td>
+          <td class="c"><button class="icon-btn" data-dvdel="${k}" title="刪除這列">${icon("trash")}</button></td></tr>`).join("")}
+        ${rows.length ? "" : '<tr><td colspan="5" class="c" style="color:var(--muted)">沒有手動股利紀錄</td></tr>'}
+        </tbody></table></div>
+        <p class="caption">某檔股票想用實際入帳金額時再新增；只要該代號有手動紀錄，該代號就不再自動估算。</p>
+        <div class="btn-row"><button class="btn" id="dv-add">${icon("plus")}新增一列</button>
+          <button class="btn primary" id="dv-save">${icon("save")}儲存股利紀錄</button></div>${msgBox(ui.divMsg)}</section>
+      </div>
+      <section class="card dv-r"><div class="card-h"><b>已計入的股利</b><span>新到舊・共 ${log.length} 筆</span></div>
+        ${log.length ? `<div class="llist">${log.map((x) => `<div class="lrow"><div class="t"><b>${nm(x["代號"]) || esc(x["代號"])} <small class="inl num">${esc(x["代號"])}</small></b>
+          <small class="num">${slash(String(x["日期"]))}${x["每股"] === null ? "" : `・每股 ${+Number(x["每股"]).toFixed(4)} × ${fmt(x["持股"])} 股`}</small></div>
+          <div class="v num"><b class="${cls(x["實收(估)"])}">${signed(x["實收(估)"])}</b><span class="src">${x["來源"] === "手動" ? "手動" : "自動估算"}</span></div></div>`).join("")}</div>`
+          : '<p class="caption">還沒有計入任何股利。</p>'}
+        <p class="caption">預設會依證交所、櫃買中心的除息資料 × 你的持股自動估算現金股利（扣匯費 10 元、單筆滿 2 萬扣二代健保 2.11%），記在除息日。</p></section></div>`;
     ui.divMsg = null;
     $$("[data-dv]", el).forEach((inp) => inp.addEventListener("input", () => { rows[Number(inp.dataset.dv)][inp.dataset.k] = inp.value; }));
     $$("[data-dvdel]", el).forEach((b) => b.addEventListener("click", () => { rows.splice(Number(b.dataset.dvdel), 1); render(); }));
@@ -889,46 +964,48 @@
     });
   }
 
-  // ------------------------------------------------------------ 設定、備份
+  // ------------------------------------------------------------ 設定、備份（iOS 設定那種分組清單，數字直接改）
   function renderSettings(el) {
     if (!ui.setDraft) ui.setDraft = { ...db.settings };
     const s = ui.setDraft;
     const last = db.lastBackup ? new Date(db.lastBackup) : null;
     const lastTxt = last ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(last) + "（台灣時間）" : "還沒有下載過";
-    el.innerHTML = `<h3>手續費</h3>
-      <div class="set-grid"><label class="f" style="grid-column:1/-1;max-width:600px">手續費折扣（6 折填 0.6，2.8 折填 0.28，沒折扣填 1）
-        <input type="number" data-set="fee_discount" min="0" max="1" step="0.01" value="${s.fee_discount}"></label>
-        <label class="f">整股最低手續費<input type="number" data-set="min_fee_lot" min="0" max="100" step="1" value="${s.min_fee_lot}"></label>
-        <label class="f">零股最低手續費<input type="number" data-set="min_fee_odd" min="0" max="100" step="1" value="${s.min_fee_odd}"></label></div>
-      <h3>證交稅</h3>
-      <div class="set-grid"><label class="f">股票<input type="number" data-set="stock_tax" min="0" max="0.01" step="0.0005" value="${s.stock_tax}"></label>
-        <label class="f">ETF（00 開頭）<input type="number" data-set="etf_tax" min="0" max="0.01" step="0.0005" value="${s.etf_tax}"></label>
-        <label class="f">債券 ETF（00 開頭、B 結尾）<input type="number" data-set="bond_etf_tax" min="0" max="0.01" step="0.0005" value="${s.bond_etf_tax}"></label></div>
-      <p class="caption">當沖、或其他特殊稅率，請直接在交易紀錄的「交易稅」欄填實際金額。</p>
-      <h3>成本計算</h3>
-      <div class="radio"><label><input type="radio" name="cm" value="fifo" ${s.cost_method !== "average" ? "checked" : ""}>先進先出（與元大 app 相同）</label>
-        <label><input type="radio" name="cm" value="average" ${s.cost_method === "average" ? "checked" : ""}>移動平均</label></div>
-      <h3>圖表</h3>
-      <div class="set-grid"><label class="f" style="grid-column:1/-1;max-width:600px">損益折線圖 Y 軸級距（元，填 0 = 自動）
-        <input type="number" data-set="chart_y_step" min="0" step="10000" value="${s.chart_y_step}"></label></div>
-      <h3>股利</h3>
-      <label style="display:flex;gap:.4rem;align-items:center;cursor:pointer"><input type="checkbox" id="autodiv" ${s.auto_dividends ? "checked" : ""}>自動估算現金股利</label>
-      <div style="margin-top:1.2rem"><button class="btn primary" id="set-save">${icon("save")}儲存設定</button></div>${msgBox(ui.setMsg)}
-      <div class="section-line"></div>
-      <h3>資料備份</h3>
-      ${syncOn() ? `<p>已開啟雲端同步：你的交易紀錄、股利、設定存在這個瀏覽器，<b>也存在你的 Private repo</b>（${esc(sync.repo)}），每次存檔都有版本紀錄。下面的備份是額外的保險。</p>`
-        : "<p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份，或開啟下面的雲端同步。</p>"}
-      <p class="caption">上次備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
-      <div style="display:flex;gap:.6rem;flex-wrap:wrap"><button class="btn primary" id="bk-down">${icon("download")}下載備份</button>
-        <button class="btn" id="bk-up">${icon("upload")}匯入備份</button><input type="file" id="bk-file" accept=".json,.csv,application/json,text/csv" class="hidden"></div>
-      <p class="caption">匯入備份會用檔案裡的資料<b>取代</b>目前的資料。也可以匯入舊版網站的交易紀錄 trades.csv（只取代交易紀錄）。</p>
-      ${msgBox(ui.backupMsg)}
-      ${syncSection()}`;
+    const row = (label, sub, input) => `<label class="sr"><span>${label}${sub ? `<small>${sub}</small>` : ""}</span>${input}</label>`;
+    const num = (k, min, max, step) => `<input type="number" inputmode="decimal" data-set="${k}" min="${min}" max="${max}" step="${step}" value="${s[k]}">`;
+    el.innerHTML = `<div class="set2"><div>
+      <div class="gt">手續費</div><section class="card grp">
+        ${row("手續費折扣", "6 折填 0.6，2.8 折填 0.28，沒折扣填 1", num("fee_discount", 0, 1, 0.01))}
+        ${row("整股最低手續費", "元", num("min_fee_lot", 0, 100, 1))}
+        ${row("零股最低手續費", "元", num("min_fee_odd", 0, 100, 1))}</section>
+      <div class="gt">證交稅</div><section class="card grp">
+        ${row("股票", "", num("stock_tax", 0, 0.01, 0.0005))}
+        ${row("ETF", "00 開頭", num("etf_tax", 0, 0.01, 0.0005))}
+        ${row("債券 ETF", "00 開頭、B 結尾", num("bond_etf_tax", 0, 0.01, 0.0005))}</section>
+      <p class="caption gcap">當沖、或其他特殊稅率，請直接在交易紀錄的「交易稅」欄填實際金額。</p>
+      <div class="gt">計算</div><section class="card grp">
+        <div class="sr"><span>成本計算<small>先進先出與元大 app 相同</small></span><div class="seg2">
+          <label class="${s.cost_method !== "average" ? "on" : ""}"><input type="radio" name="cm" value="fifo" ${s.cost_method !== "average" ? "checked" : ""}>先進先出</label>
+          <label class="${s.cost_method === "average" ? "on" : ""}"><input type="radio" name="cm" value="average" ${s.cost_method === "average" ? "checked" : ""}>移動平均</label></div></div>
+        ${row("自動估算現金股利", "", `<input type="checkbox" class="sw" id="autodiv" ${s.auto_dividends ? "checked" : ""}>`)}
+        ${row("損益圖 Y 軸級距", "元，填 0＝自動", num("chart_y_step", 0, 1e7, 10000))}</section>
+      <button class="btn primary wide" id="set-save">${icon("save")}儲存設定</button>${msgBox(ui.setMsg)}
+      </div><div>
+      <div class="gt">資料備份</div><section class="card grp pad">
+        ${syncOn() ? `<p>已開啟雲端同步：你的交易紀錄、股利、設定存在這個瀏覽器，<b>也存在你的 Private repo</b>（${esc(sync.repo)}），每次存檔都有版本紀錄。下面的備份是額外的保險。</p>`
+          : "<p>你的交易紀錄、股利、設定<b>只存在這台電腦的這個瀏覽器裡</b>，不會上傳到任何地方。換電腦、換瀏覽器，或清除瀏覽器的網站資料，資料就會不見，請定期下載備份，或開啟下面的雲端同步。</p>"}
+        <p class="caption">上次備份：${lastTxt}　・　目前有 ${db.trades.length} 筆交易、${db.dividends.length} 筆手動股利</p>
+        <div class="btn-row"><button class="btn" id="bk-down">${icon("download")}下載備份</button>
+          <button class="btn" id="bk-up">${icon("upload")}匯入備份</button><input type="file" id="bk-file" accept=".json,.csv,application/json,text/csv" class="hidden"></div>
+        <p class="caption">匯入備份會用檔案裡的資料<b>取代</b>目前的資料。也可以匯入舊版網站的交易紀錄 trades.csv（只取代交易紀錄）。</p>
+        ${msgBox(ui.backupMsg)}</section>
+      <div class="gt">雲端同步（電腦、手機共用資料）</div><section class="card grp pad">${syncSection()}</section>
+      </div></div>`;
     ui.syncMsg = null;
     bindSync(el);
     ui.setMsg = null; ui.backupMsg = null;
     $$("[data-set]", el).forEach((inp) => inp.addEventListener("input", () => { s[inp.dataset.set] = inp.value === "" ? "" : Number(inp.value); }));
-    $$('input[name="cm"]', el).forEach((r) => r.addEventListener("change", () => { s.cost_method = r.value; }));
+    $$('input[name="cm"]', el).forEach((r) => r.addEventListener("change", () => { s.cost_method = r.value;
+      $$(".seg2 label", el).forEach((l) => l.classList.toggle("on", l.contains(r))); }));
     $("#autodiv", el).addEventListener("change", (e) => { s.auto_dividends = e.target.checked; });
     $("#set-save", el).addEventListener("click", () => {
       const lim = { fee_discount: [0, 1], min_fee_lot: [0, 100], min_fee_odd: [0, 100], stock_tax: [0, 0.01], etf_tax: [0, 0.01], bond_etf_tax: [0, 0.01], chart_y_step: [0, 1e7] };
@@ -945,7 +1022,6 @@
     $("#bk-down", el).addEventListener("click", downloadBackup);
     $("#bk-up", el).addEventListener("click", () => $("#bk-file", el).click());
     $("#bk-file", el).addEventListener("change", (e) => { const f = e.target.files[0]; if (f) importFile(f); e.target.value = ""; });
-    const on = (id, fn) => { const b = $(id, el); if (b) b.addEventListener("click", fn); };
   }
 
   function backupJSON() {
@@ -1233,7 +1309,7 @@
   }
 
   function syncSection() {
-    let h = '<div class="section-line"></div><h3>雲端同步（電腦、手機共用資料）</h3>';
+    let h = "";
     if (SYNC.pending) {
       const p = SYNC.pending, n = (p.remote.data.trades || []).length;
       return h + `<div class="msg warn">雲端已經有資料（${n} 筆交易），這台也有資料（${db.trades.length} 筆交易），兩邊不一樣。要用哪一邊？
