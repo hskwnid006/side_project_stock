@@ -84,7 +84,7 @@ svg.ic { width: 1.05em; height: 1.05em; stroke: currentColor; fill: none; stroke
 .wk { display: flex; align-items: flex-end; gap: 5px; height: 38px; margin-top: 2px; }
 .wk i { width: 12px; border-radius: 3px 3px 0 0; display: block; }
 .wk i.pos { background: var(--upbar); } .wk i.neg { background: var(--downbar); } .wk i.nil { background: var(--line); }
-.who { margin-top: .9rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.who { margin-top: .9rem; padding-top: .5rem; border-top: 1px solid var(--line); }
 .who > small { font-size: .78rem; color: var(--muted); }
 .ct { display: grid; grid-template-columns: minmax(6rem, 34%) 1fr 4.6rem; align-items: center; gap: .6rem; padding: .38rem 0; font-size: .88rem; }
 .ct-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -96,6 +96,18 @@ svg.ic { width: 1.05em; height: 1.05em; stroke: currentColor; fill: none; stroke
 .ct-bar i.pos { background: var(--upbar); } .ct-bar i.neg { background: var(--downbar); }
 .ct-v { text-align: right; font-weight: 700; }
 .ct-rest { color: var(--muted); }
+/* 「其他 N 檔」：點一下展開全部、再點收起 */
+button.ct-rest { width: 100%; background: none; border: none; font: inherit; text-align: left; cursor: pointer; padding: .45rem 0 .2rem;
+  -webkit-tap-highlight-color: transparent; }
+button.ct-rest .ct-chev { display: flex; justify-content: center; color: #AEAEB2; }
+button.ct-rest .ct-chev svg { transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+.ct-lbl-o { display: none; }
+.ctw.open .ct-lbl-o { display: inline; }
+.ctw.open .ct-lbl-c { display: none; }
+.ctw.open button.ct-rest .ct-chev svg { transform: rotate(180deg); }
+.ct-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .32s cubic-bezier(.2, .8, .2, 1); }
+.ctw.open .ct-more { grid-template-rows: 1fr; }
+.ct-more-in { overflow: hidden; min-height: 0; }
 
 /* ---------------- 總覽 */
 .ov { display: grid; grid-template-columns: minmax(380px, 470px) 1fr; gap: 14px; align-items: start; }

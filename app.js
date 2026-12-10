@@ -444,7 +444,8 @@
     return { cur, closed, mvSum };
   }
 
-  // 「這天的錢從哪裡來」：各檔當日損益，中間一條線，賺的往右（紅）、賠的往左（綠）；limit 檔以外合併成「其他」
+  // 各檔當日損益長條：中間一條線，賺的往右（紅）、賠的往左（綠）；
+  // limit 檔以外先合併成「其他 N 檔」，點一下展開全部（再點收起），記住開關狀態
   function contribRows(day, limit = 0, detail = false) {
     if (day === result.daily[0].date) return '<p class="caption">這天是期初持股的起點，沒有前一天可以比較。</p>';
     const det = (result.detailByDate.get(day) || []).filter((x) => x.shares > 0 || Math.abs(x.day_pnl) >= 0.5 || x.sold)
@@ -454,20 +455,27 @@
     const top = limit && det.length > limit ? det.slice(0, limit) : det;
     const rest = det.slice(top.length);
     const mx = Math.max(...top.map((x) => Math.abs(x.day_pnl)), 1);
-    let h = top.map((x) => {
-      const v = x.day_pnl, w = 50 * Math.abs(v) / mx;
+    const row = (x) => {
+      const v = x.day_pnl, w = Math.min(50, 50 * Math.abs(v) / mx);
       const prev = isNum(x.close) && isNum(x.close_chg) ? x.close - x.close_chg : NaN;
       const pct = prev > 0 ? x.close_chg / prev * 100 : NaN;
       const sub = detail ? `<small class="num">收盤 ${isNum(x.close) ? fmt(x.close, 2) : "-"}${isNum(pct) ? `　<span class="${cls(pct, 2)}">${signed(pct, 2)}%</span>` : ""}</small>` : "";
       const bar = Math.abs(v) < 0.5 ? "" : `<i class="${v > 0 ? "pos" : "neg"}" style="${v > 0 ? "left" : "right"}:50%;width:${Math.max(w, 1.2).toFixed(1)}%"></i>`;
       return `<div class="ct"><span class="ct-n"><b>${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</b>${x.sold ? ' <span class="tag">賣出</span>' : ""}${sub}</span>
         <div class="ct-bar">${bar}</div><span class="ct-v num ${cls(v)}" data-n="ct-${day}-${esc(x.symbol)}">${signed(v)}</span></div>`;
-    }).join("");
-    if (rest.length) {
-      const s = rest.reduce((a, x) => a + x.day_pnl, 0);
-      h += `<div class="ct ct-rest"><span class="ct-n">其他 ${rest.length} 檔</span><div></div><span class="ct-v num ${cls(s)}">${signed(s)}</span></div>`;
-    }
-    return h;
+    };
+    if (!rest.length) return top.map(row).join("");
+    const s = rest.reduce((a, x) => a + x.day_pnl, 0);
+    return `<div class="ctw ${ui.ctAll ? "open" : ""}">${top.map(row).join("")}
+      <div class="ct-more"><div class="ct-more-in">${rest.map(row).join("")}</div></div>
+      <button class="ct ct-rest" data-ctall type="button"><span class="ct-n"><span class="ct-lbl-c">其他 ${rest.length} 檔</span><span class="ct-lbl-o">收起</span></span>
+        <span class="ct-chev">${icon("down")}</span><span class="ct-v num ${cls(s)}"><span class="ct-lbl-c">${signed(s)}</span></span></button></div>`;
+  }
+  function bindContrib(root) {
+    $$("[data-ctall]", root).forEach((b) => b.addEventListener("click", () => {
+      ui.ctAll = !ui.ctAll;
+      const w = b.closest(".ctw"); if (w) w.classList.toggle("open", ui.ctAll);
+    }));
   }
 
   // 最近 5 個交易日的迷你長條
@@ -504,7 +512,6 @@
     const mvStart = before.length ? before[before.length - 1]["市值"] : view[0]["市值"];
     const mvNow = view[view.length - 1]["市值"];
     const { cur, mvSum } = holdingRows();
-    const isToday = end === taipeiNow().date;
     const holdList = cur.length ? cur.map((h) => `<div class="lrow" data-go="hold"><div class="t"><b>${esc(h["名稱"] || h["代號"])}</b>
         <small class="num">${esc(h["代號"])}・市值 ${fmt(h["市值"])}</small></div>
         <div class="v num"><small>報酬率</small><b class="${cls(h.pct, 2)}" data-n="hp-${esc(h["代號"])}">${isNum(h.pct) ? signed(h.pct, 2) + "%" : "-"}</b></div></div>`).join("")
@@ -516,7 +523,7 @@
           <div class="h-row"><div><div class="big num ${cls(dayPnl)}" data-n="day">${signed(dayPnl)}</div>
             ${dayPct === null ? "" : `<div class="pc num ${cls(dayPct, 2)}" data-n="daypct">${signed(dayPct, 2)}%</div>`}</div>
             <div class="wk-box"><small>最近 5 天</small>${miniWeek()}</div></div>
-          <div class="who"><small>${isToday ? "今天" : "這天"}的錢從哪裡來</small>${contribRows(end, 5)}</div></section>
+          <div class="who">${contribRows(end, 5)}</div></section>
         <section class="card o3"><div class="card-h"><b>持股</b><span>依市值・共 ${cur.length} 檔</span></div><div class="llist">${holdList}</div></section>
       </div><div class="ov-r">
         <div class="stats3 o2">
@@ -538,6 +545,7 @@
       </div></div>`;
     $$("[data-range]", el).forEach((b) => b.addEventListener("click", () => { ui.range = b.dataset.range; render(); }));
     $$("[data-go]", el).forEach((r) => r.addEventListener("click", () => { ui.tab = r.dataset.go; ui.holdView = "cur"; render(); window.scrollTo(0, 0); }));
+    bindContrib(el);
 
     const xs = view.map((d) => d.date);
     // 月份刻度：區間越長，間隔越大，避免擠在一起
@@ -690,7 +698,7 @@
     if (!det.length) { el.innerHTML = h + '<p class="caption">沒有明細資料。</p>'; return; }
     const kn = knownNames();
     const total = det.reduce((a, x) => a + x.day_pnl, 0);
-    el.innerHTML = h + `<div class="who"><small>這天的錢從哪裡來</small>${contribRows(day, 0)}</div>
+    el.innerHTML = h + `<div class="who">${contribRows(day, 0)}</div>
       <table class="dtbl num"><thead><tr><th class="l">名稱</th><th>收盤價</th><th>漲跌</th><th>當日損益</th><th class="l">備註</th></tr></thead><tbody>
       ${det.map((x) => `<tr><td class="l">${esc(names[x.symbol] || kn[x.symbol] || x.symbol)}</td><td>${isNum(x.close) ? fmt(x.close, 2) : "-"}</td>
         <td>${isNum(x.close_chg) ? cell(x.close_chg, 2) : "-"}</td><td>${cell(x.day_pnl)}</td><td class="l">${x.sold ? "賣出" : ""}</td></tr>`).join("")}
