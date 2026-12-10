@@ -273,11 +273,7 @@
       <div class="tb-r"><nav class="tabs" data-slide="nav">${TABS.map(([k, n, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? "on" : ""}">${icon(ic)}<span>${n}</span></button>`).join("")}</nav>
       <span class="sync-status">${esc(syncStatusText())}</span></div></div>` + syncBar() + backupBar();
     bindSync(top);
-    $$("[data-tab]", top).forEach((b) => b.addEventListener("click", () => {
-      const changed = ui.tab !== b.dataset.tab;
-      ui.tab = b.dataset.tab; ui.openFilter = null; ui.viewAnim = changed; render();
-      if (changed) window.scrollTo(0, 0); // 換分頁時回到最上面
-    }));
+    attachDockDrag($(".tabs", top));
     const bb = $("#bb-download", top);
     if (bb) bb.addEventListener("click", downloadBackup);
     const view = $("#view");
@@ -331,6 +327,51 @@
     ui.viewAnim = false;
   }
   window.addEventListener("resize", () => $$("[data-slide]").forEach((b) => slideTo(b, false)));
+
+  // 導覽列：除了點，也可以按住左右拖曳，選中框跟著手指走（會微微泡起來），放開就切到手指底下那一頁
+  function attachDockDrag(nav) {
+    if (!nav) return;
+    const btns = () => $$("button[data-tab]", nav);
+    const under = (x) => btns().find((b) => { const r = b.getBoundingClientRect(); return x >= r.left && x <= r.right; }) || null;
+    const go = (tab) => {
+      const changed = ui.tab !== tab;
+      ui.tab = tab; ui.openFilter = null; ui.viewAnim = changed; render();
+      if (changed) window.scrollTo(0, 0); // 換分頁時回到最上面
+    };
+    btns().forEach((b) => b.addEventListener("click", () => go(b.dataset.tab)));
+    let st = null;
+    nav.addEventListener("pointerdown", (e) => { if (e.button === 0) st = { x0: e.clientX, id: e.pointerId, drag: false }; });
+    nav.addEventListener("pointermove", (e) => {
+      if (!st || e.pointerId !== st.id) return;
+      if (!st.drag && Math.abs(e.clientX - st.x0) < 8) return;
+      const ind = nav.querySelector(":scope > .ind");
+      if (!ind) return;
+      if (!st.drag) { st.drag = true; nav.classList.add("dragging"); try { nav.setPointerCapture(e.pointerId); } catch (err) { /* 無所謂 */ } }
+      const nr = nav.getBoundingClientRect(), w = ind.offsetWidth, h = ind.offsetHeight;
+      const t = (slidePos.get("nav") || {}).t || 0, pad = 6;
+      const l = Math.max(pad, Math.min(nr.width - w - pad, e.clientX - nr.left - w / 2));
+      ind.style.transform = `translate(${l}px, ${t}px)`;
+      Object.assign(st, { l, t, w, h });
+      const b = under(e.clientX);
+      btns().forEach((x) => x.classList.toggle("hov", x === b));
+      e.preventDefault();
+    });
+    const end = (e) => {
+      if (!st || e.pointerId !== st.id) return;
+      const s = st; st = null;
+      if (!s.drag) return;
+      nav.classList.remove("dragging");
+      nav.dataset.justDragged = "1";
+      setTimeout(() => { delete nav.dataset.justDragged; }, 350);
+      if (s.l !== undefined) slidePos.set("nav", { l: s.l, t: s.t, w: s.w, h: s.h }); // 從放開的位置滑到新分頁
+      const b = under(e.clientX) || btns().find((x) => x.classList.contains("hov"));
+      if (b) go(b.dataset.tab); else render();
+    };
+    nav.addEventListener("pointerup", end);
+    nav.addEventListener("pointercancel", end);
+    // 拖曳放開後瀏覽器可能還會送一個「點擊」，不要讓它再切一次
+    nav.addEventListener("click", (e) => { if (nav.dataset.justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+  }
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => $$("[data-slide]").forEach((b) => slideTo(b, false)));
 
   function backupBar() {
@@ -527,8 +568,8 @@
         <section class="card o3"><div class="card-h"><b>持股</b><span>依市值・共 ${cur.length} 檔</span></div><div class="llist">${holdList}</div></section>
       </div><div class="ov-r">
         <div class="stats3 o2">
-          <div class="card stat"><small>總損益</small><b class="num ${cls(last["總損益"])}" data-n="tot">${signed(last["總損益"])}</b>
-            <i class="num">未實現損益<span class="${cls(last["未實現損益"])}">${signed(last["未實現損益"])}</span></i></div>
+          <div class="card stat"><small>未實現損益</small><b class="num ${cls(last["未實現損益"])}" data-n="unr0">${signed(last["未實現損益"])}</b>
+            <i class="num">總損益<span class="${cls(last["總損益"])}">${signed(last["總損益"])}</span></i></div>
           <div class="card stat"><small>目前市值</small><b class="num" data-n="mv">${fmt(last["市值"])}</b><i class="num">持股成本 ${fmt(last["持股成本"])}</i></div>
           <div class="card stat"><small>已實現（含股利）</small><b class="num ${cls(last["已實現損益"])}">${signed(last["已實現損益"])}</b>
             <i class="num">今年股利 ${fmt(divThisYear())}</i></div>
@@ -667,7 +708,7 @@
     const y = today.slice(0, 4);
     const dlabel = (ds) => (ds.slice(0, 4) === y ? ds.slice(5).replace("-", "/") : slash(ds));
     el.innerHTML = `<div class="daily2"><div>
-      <div class="dsearch"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(ui.dailyPick || (today >= first ? today : first))}"></label>
+      <div class="dsearch"><label class="f">搜尋日期<input type="date" id="dpick" min="${first}" max="${today}" value="${esc(today >= first ? today : first)}"></label>
         <button class="btn" id="dclear" ${ui.dailyPick ? "" : "disabled"}>清除日期</button></div>
       ${note ? `<div class="msg warn">${esc(note)}</div>` : ""}
       <section class="card dlist">${shown.map((r) => `<div class="drow ${r.date === sel ? "on" : ""}" data-day="${r.date}">
@@ -676,7 +717,16 @@
         <span class="v num ${r.pnl === null ? "zero" : cls(r.pnl)}">${r.pnl === null ? "-" : signed(r.pnl)}</span>${icon(mobile && r.date === open ? "down" : "right")}</div>
         ${mobile && r.date === open ? `<div class="dexp">${contribRows(r.date, 0, true)}</div>` : ""}`).join("")}</section>${foot}</div>
       ${mobile ? "" : '<section class="card hero2 dsel" id="ddetail"></section>'}</div>`;
-    $("#dpick", el).addEventListener("change", (e) => { ui.dailyPick = e.target.value; ui.dailySel = null; render(); });
+    // 日期欄的「預設值」固定是今天；iPhone 日曆的「重置」會跳回今天，等於清除日期（顯示最近的日子）
+    const dp = $("#dpick", el);
+    if (ui.dailyPick) dp.value = ui.dailyPick;
+    const onPick = () => {
+      const v = dp.value, next = !v || v === today ? "" : v;
+      if (next === ui.dailyPick) return;
+      ui.dailyPick = next; ui.dailySel = null; render();
+    };
+    dp.addEventListener("change", onPick);
+    dp.addEventListener("input", onPick);
     $("#dclear", el).addEventListener("click", () => { ui.dailyPick = ""; render(); });
     const more = $("#more", el);
     if (more) more.addEventListener("click", () => { ui.dailyRows += 20; render(); });
@@ -1178,6 +1228,24 @@
   }, 60000);
 
   // 點表頭篩選以外的地方就關掉篩選視窗
+  // 點進數字／文字欄位時整格選起來，直接打字就會取代舊的值（不用先把游標移到最右邊）。
+  // 手機點下去的那一下會把游標放在點到的位置、蓋掉選取，所以放開手指時再選一次。
+  const SELECT_ON_FOCUS = 'input[type="number"], input[type="text"], input:not([type])';
+  let justFocused = null;
+  const selectAll = (el) => { try { el.select(); } catch (e) { /* 這種欄位不能選取就算了 */ } };
+  document.addEventListener("focusin", (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement) || el.readOnly || !el.matches(SELECT_ON_FOCUS)) return;
+    justFocused = el;
+    setTimeout(() => { if (document.activeElement === el) selectAll(el); }, 0);
+  });
+  const reselect = (e) => {
+    if (justFocused && e.target === justFocused) { e.preventDefault(); selectAll(justFocused); }
+    justFocused = null;
+  };
+  document.addEventListener("mouseup", reselect);
+  document.addEventListener("touchend", (e) => { if (justFocused && e.target === justFocused) setTimeout(() => selectAll(e.target), 0); justFocused = null; });
+
   document.addEventListener("click", (e) => {
     if (ui.openFilter && !e.target.closest(".th-filter")) { ui.openFilter = null; render(); }
   });
